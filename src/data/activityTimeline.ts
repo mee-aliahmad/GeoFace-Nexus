@@ -1,0 +1,26 @@
+import type { ActivityTimelineEvent } from '@/types';
+
+export const activityTimelineEvents: ActivityTimelineEvent[] = [
+  // Today
+  { id: 'ACT001', employeeId: 'EMP001', employeeName: 'Ali Rahman', type: 'check-in', title: 'Checked In', description: 'Checked in at Central Plaza Shopping Mall — All verifications passed', timestamp: '2026-06-20T08:02:00', siteId: 'S008', siteName: 'Central Plaza Shopping Mall' },
+  { id: 'ACT002', employeeId: 'EMP001', employeeName: 'Ali Rahman', type: 'alert-verified', title: 'Session Alert Verified', description: 'Responded to session alert within 3 minutes', timestamp: '2026-06-20T10:03:00', siteId: 'S008', siteName: 'Central Plaza Shopping Mall' },
+  { id: 'ACT003', employeeId: 'EMP001', employeeName: 'Ali Rahman', type: 'alert-verified', title: 'Session Alert Verified', description: 'Responded to session alert within 2 minutes', timestamp: '2026-06-20T12:32:00', siteId: 'S008', siteName: 'Central Plaza Shopping Mall' },
+  { id: 'ACT004', employeeId: 'EMP001', employeeName: 'Ali Rahman', type: 'alert-verified', title: 'Session Alert Verified', description: 'Responded to session alert within 3 minutes', timestamp: '2026-06-20T14:33:00', siteId: 'S008', siteName: 'Central Plaza Shopping Mall' },
+  { id: 'ACT005', employeeId: 'EMP002', employeeName: 'Ahmed Raza', type: 'check-in', title: 'Checked In', description: 'Checked in at City Bank HQ — All verifications passed', timestamp: '2026-06-20T08:05:00', siteId: 'S001', siteName: 'City Bank HQ' },
+  { id: 'ACT006', employeeId: 'EMP002', employeeName: 'Ahmed Raza', type: 'leave-submitted', title: 'Leave Request Submitted', description: 'Submitted sick leave request for June 25', timestamp: '2026-06-20T09:30:00' },
+  { id: 'ACT007', employeeId: 'EMP003', employeeName: 'Bilal Khan', type: 'check-in', title: 'Checked In (Late)', description: 'Checked in 15 minutes late at Gulberg Mall', timestamp: '2026-06-20T09:15:00', siteId: 'S002', siteName: 'Gulberg Mall' },
+  { id: 'ACT008', employeeId: 'EMP003', employeeName: 'Bilal Khan', type: 'alert-missed', title: 'Session Alert Missed', description: 'Failed to respond to session alert within deadline', timestamp: '2026-06-20T11:10:00', siteId: 'S002', siteName: 'Gulberg Mall' },
+  { id: 'ACT009', employeeId: 'EMP010', employeeName: 'Tariq Mehmood', type: 'incident-submitted', title: 'Incident Reported', description: 'Reported "Unauthorized entry attempt at main gate" — Critical severity', timestamp: '2026-06-20T12:01:00', siteId: 'S002', siteName: 'Gulberg Mall' },
+  { id: 'ACT010', employeeId: 'EMP007', employeeName: 'Sara Ahmed', type: 'check-in', title: 'Checked In', description: 'Checked in at Expo Center — All verifications passed', timestamp: '2026-06-20T07:58:00', siteId: 'S006', siteName: 'Expo Center' },
+  // Yesterday
+  { id: 'ACT011', employeeId: 'EMP001', employeeName: 'Ali Rahman', type: 'check-in', title: 'Checked In', description: 'Checked in at Central Plaza Shopping Mall', timestamp: '2026-06-19T07:58:00', siteId: 'S008', siteName: 'Central Plaza Shopping Mall' },
+  { id: 'ACT012', employeeId: 'EMP001', employeeName: 'Ali Rahman', type: 'check-out', title: 'Checked Out', description: 'Checked out from Central Plaza Shopping Mall — 12.1 hours worked', timestamp: '2026-06-19T20:05:00', siteId: 'S008', siteName: 'Central Plaza Shopping Mall' },
+  { id: 'ACT013', employeeId: 'EMP001', employeeName: 'Ali Rahman', type: 'incident-submitted', title: 'Incident Reported', description: 'Reported "Lost and found — laptop bag" — Low severity', timestamp: '2026-06-19T14:15:00', siteId: 'S008', siteName: 'Central Plaza Shopping Mall' },
+  { id: 'ACT014', employeeId: 'EMP008', employeeName: 'Kamran Ali', type: 'check-in', title: 'Checked In', description: 'Checked in at Expo Center', timestamp: '2026-06-19T07:05:00', siteId: 'S006', siteName: 'Expo Center' },
+  { id: 'ACT015', employeeId: 'EMP008', employeeName: 'Kamran Ali', type: 'alert-verified', title: 'Alert Verification Failed', description: 'Face verification failed during session alert', timestamp: '2026-06-19T10:42:00', siteId: 'S006', siteName: 'Expo Center' },
+  { id: 'ACT016', employeeId: 'EMP008', employeeName: 'Kamran Ali', type: 'check-out', title: 'Checked Out', description: 'Checked out from Expo Center — 7.9 hours worked', timestamp: '2026-06-19T15:00:00', siteId: 'S006', siteName: 'Expo Center' },
+  { id: 'ACT017', employeeId: 'EMP007', employeeName: 'Sara Ahmed', type: 'shift-completed', title: 'Shift Completed', description: 'Completed shift at Expo Center — 8.0 hours', timestamp: '2026-06-19T16:00:00', siteId: 'S006', siteName: 'Expo Center' },
+  { id: 'ACT018', employeeId: 'EMP006', employeeName: 'Hassan Mir', type: 'alert-missed', title: 'Session Alert Missed', description: 'No response to session alert — employee absent', timestamp: '2026-06-19T11:10:00', siteId: 'S005', siteName: 'Plaza Hotel' },
+  { id: 'ACT019', employeeId: 'EMP005', employeeName: 'Zara Malik', type: 'check-in', title: 'Checked In (Late)', description: 'Checked in 10 minutes late at Askari Tower', timestamp: '2026-06-18T12:10:00', siteId: 'S004', siteName: 'Askari Tower' },
+  { id: 'ACT020', employeeId: 'EMP009', employeeName: 'Nadia Hasan', type: 'leave-submitted', title: 'Emergency Leave', description: 'Submitted emergency leave for June 14', timestamp: '2026-06-13T06:45:00' },
+];
