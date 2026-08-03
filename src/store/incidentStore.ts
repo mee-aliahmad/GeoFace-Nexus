@@ -1,5 +1,6 @@
 import { create } from 'zustand';
 import { persist } from 'zustand/middleware';
+import { persistConfig } from './persistConfig';
 import type { Incident } from '@/types';
 import { incidents as initialIncidents } from '@/data/incidents';
 
@@ -29,6 +30,6 @@ export const useIncidentStore = create<IncidentState>()(
       },
       getEmployeeIncidents: (employeeId) => get().incidents.filter((i) => i.employeeId === employeeId),
     }),
-    { name: 'geoface-incidents' }
+    persistConfig('geoface-incidents')
   )
 );

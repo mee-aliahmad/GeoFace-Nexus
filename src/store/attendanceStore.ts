@@ -1,5 +1,6 @@
 import { create } from 'zustand';
 import { persist } from 'zustand/middleware';
+import { persistConfig } from './persistConfig';
 import type { AttendanceRecord } from '@/types';
 import { attendanceRecords as initialRecords } from '@/data/attendance';
 
@@ -54,6 +55,6 @@ export const useAttendanceStore = create<AttendanceState>()(
         return get().records.some((r) => r.employeeId === employeeId && r.date === today && r.checkInTime && !r.checkOutTime);
       },
     }),
-    { name: 'geoface-attendance' }
+    persistConfig('geoface-attendance')
   )
 );

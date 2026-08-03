@@ -1,0 +1,18 @@
+# Secrets — never commit the real connection string
+.env
+
+# ...but the template must be committed. The repo-root .gitignore excludes
+# `.env.*`, so this negation is required to keep .env.example tracked.
+!.env.example
+
+# Virtualenv
+venv/
+.venv/
+
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/

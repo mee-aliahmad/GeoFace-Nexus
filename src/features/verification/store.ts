@@ -1,5 +1,6 @@
 import { create } from 'zustand';
 import { persist } from 'zustand/middleware';
+import { persistConfig } from '@/store/persistConfig';
 import type { VerificationSession, VerificationResult, VerificationType } from './types';
 import { createInitialSteps } from './types';
 import type { VerificationStatusType } from '@/constants/enums';
@@ -103,6 +104,6 @@ export const useVerificationStore = create<VerificationState>()(
         };
       },
     }),
-    { name: 'geoface-verification' }
+    persistConfig('geoface-verification')
   )
 );

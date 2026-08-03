@@ -1,5 +1,6 @@
 import { create } from 'zustand';
 import { persist } from 'zustand/middleware';
+import { persistConfig } from './persistConfig';
 import type { Shift } from '@/types';
 import { shifts as initialShifts } from '@/data/shifts';
 
@@ -20,6 +21,6 @@ export const useShiftStore = create<ShiftState>()(
       getShiftById: (id) => get().shifts.find((s) => s.id === id),
       addShift: (shift) => set((state) => ({ shifts: [shift, ...state.shifts] })),
     }),
-    { name: 'geoface-shifts' }
+    persistConfig('geoface-shifts')
   )
 );
