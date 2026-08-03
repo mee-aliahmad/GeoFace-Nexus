@@ -1,5 +1,6 @@
 import { create } from 'zustand';
 import { persist } from 'zustand/middleware';
+import { persistConfig } from './persistConfig';
 import type { AuditLogEntry } from '@/types';
 import type { AuditActionType } from '@/constants/enums';
 import { auditLogEntries as initialEntries } from '@/data/auditLog';
@@ -24,6 +25,6 @@ export const useAuditStore = create<AuditState>()(
       getByDateRange: (from, to) => get().entries.filter((e) => e.timestamp >= from && e.timestamp <= to),
       getRecent: (count) => get().entries.slice(0, count),
     }),
-    { name: 'geoface-audit' }
+    persistConfig('geoface-audit')
   )
 );

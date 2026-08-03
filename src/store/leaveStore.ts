@@ -1,5 +1,6 @@
 import { create } from 'zustand';
 import { persist } from 'zustand/middleware';
+import { persistConfig } from './persistConfig';
 import type { LeaveRequest } from '@/types';
 import { leaveRequests as initialLeaves } from '@/data/leaves';
 
@@ -32,6 +33,6 @@ export const useLeaveStore = create<LeaveState>()(
       getEmployeeLeaves: (employeeId) => get().leaves.filter((l) => l.employeeId === employeeId),
       getPendingLeaves: () => get().leaves.filter((l) => l.status === 'pending'),
     }),
-    { name: 'geoface-leaves' }
+    persistConfig('geoface-leaves')
   )
 );

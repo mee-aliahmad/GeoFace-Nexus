@@ -1,5 +1,6 @@
 import { create } from 'zustand';
 import { persist } from 'zustand/middleware';
+import { persistConfig } from './persistConfig';
 import type { User, UserRole } from '@/types';
 import { MOCK_CREDENTIALS } from '@/constants';
 
@@ -36,6 +37,6 @@ export const useAuthStore = create<AuthState>()(
         set({ user: null, isAuthenticated: false, role: null });
       },
     }),
-    { name: 'geoface-auth' }
+    persistConfig('geoface-auth')
   )
 );

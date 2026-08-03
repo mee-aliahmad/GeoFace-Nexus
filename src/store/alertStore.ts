@@ -1,5 +1,6 @@
 import { create } from 'zustand';
 import { persist } from 'zustand/middleware';
+import { persistConfig } from './persistConfig';
 import type { Alert } from '@/types';
 import { alerts as initialAlerts } from '@/data/alerts';
 
@@ -35,6 +36,6 @@ export const useAlertStore = create<AlertState>()(
       getPendingAlerts: (employeeId) => get().alerts.filter((a) => a.employeeId === employeeId && a.status === 'pending'),
       getAlertById: (id) => get().alerts.find((a) => a.id === id),
     }),
-    { name: 'geoface-alerts' }
+    persistConfig('geoface-alerts')
   )
 );

@@ -1,5 +1,6 @@
 import { create } from 'zustand';
 import { persist } from 'zustand/middleware';
+import { persistConfig } from './persistConfig';
 import type { Notification } from '@/types';
 import type { NotificationCategoryType, NotificationPriorityType } from '@/constants/enums';
 import { notifications as initialNotifications } from '@/data/notifications';
@@ -28,6 +29,6 @@ export const useNotificationStore = create<NotificationState>()(
         set((s) => ({ notifications: [notification, ...s.notifications] }));
       },
     }),
-    { name: 'geoface-notifications' }
+    persistConfig('geoface-notifications')
   )
 );
