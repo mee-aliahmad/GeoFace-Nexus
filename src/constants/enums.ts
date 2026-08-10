@@ -5,6 +5,9 @@ export const ShiftStatus = {
   UPCOMING: 'upcoming',
   COMPLETED: 'completed',
   MISSED: 'missed',
+  /** Called off by an admin. The row is kept rather than deleted so its
+   *  alerts, attendance and audit entries survive as evidence. */
+  CANCELLED: 'cancelled',
 } as const;
 export type ShiftStatusType = (typeof ShiftStatus)[keyof typeof ShiftStatus];
 
@@ -51,6 +54,10 @@ export const AttendanceStatus = {
   ABSENT: 'absent',
   LATE: 'late',
   ON_LEAVE: 'on-leave',
+  /** Checked in and out — the shift is finished. */
+  COMPLETED: 'completed',
+  /** Marked, but a verification check did not pass. */
+  FAILED: 'failed',
 } as const;
 export type AttendanceStatusType = (typeof AttendanceStatus)[keyof typeof AttendanceStatus];
 

@@ -6,7 +6,10 @@ import type { PersistOptions } from 'zustand/middleware';
  * into localStorage and every later load prefers that copy — so changes to the
  * mock data never surface, and a changed type silently rehydrates stale objects.
  */
-export const STORE_VERSION = 1;
+// v2: auth moved from mock credentials to the real API. Any client still
+// holding a v1 blob has a fabricated user object and no JWT, so it must be
+// discarded rather than rehydrated.
+export const STORE_VERSION = 2;
 
 /**
  * Standard persist options for a mock-data store. There is no migration path

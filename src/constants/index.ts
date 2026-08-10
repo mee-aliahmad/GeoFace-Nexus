@@ -77,7 +77,6 @@ export const ADMIN_ROUTES = {
   LEAVES: '/admin/leaves',
   INCIDENTS: '/admin/incidents',
   REPORTS: '/admin/reports',
-  VERIFICATION: '/admin/verification',
   AUDIT_LOG: '/admin/audit-log',
   SETTINGS: '/admin/settings',
 } as const;
