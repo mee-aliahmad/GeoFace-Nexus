@@ -7,18 +7,40 @@ The codebase holds **two UIs in one app**:
 - **Employee mobile app** — a phone-width UI (`max-w-[430px]`) for checking in, responding to session alerts, requesting leave, and filing incident reports.
 - **Admin dashboard** — a desktop UI (fixed sidebar + header) for managing employees, sites, geofences, shifts, attendance, alerts, leave, and incidents.
 
-> **This is a frontend-only prototype.** There is no backend, no database, and no network layer. All data comes from mock arrays in [src/data/](src/data/) and lives in `localStorage`. Login, geofencing, liveness, and face recognition are all **simulated** — no camera or GPS is ever accessed. See [Known limitations](#known-limitations--next-steps).
+> **Full stack.** A FastAPI + PostgreSQL backend lives in [backend/](backend/); the React app reads everything from it. Login is JWT-backed, geofencing is real haversine maths against the site's stored radius, and the camera and GPS are real device APIs. The face *matching* engine is still a deterministic stub — see [Known limitations](#known-limitations--next-steps).
 
 ---
 
 ## Quick start
+
+The app needs **two processes**: the FastAPI backend and the Vite dev server. The frontend is
+no longer standalone — it reads everything from the API.
+
+**1. Backend** (terminal 1)
+
+```bash
+cd backend
+./venv/Scripts/python.exe -m alembic upgrade head    # create/refresh the schema
+./venv/Scripts/python.exe -m app.seed                # demo data; --reset to rebuild
+./venv/Scripts/python.exe -m uvicorn app.main:app --port 8000
+```
+
+Confirm it is healthy before starting the frontend — this must report
+`"database": "connected"`:
+
+```bash
+curl http://127.0.0.1:8000/health
+```
+
+**2. Frontend** (terminal 2)
 
 ```bash
 npm i
 npm run dev
 ```
 
-Then open the URL Vite prints (default `http://localhost:5173`) and log in with the demo credentials below.
+Open the URL Vite prints (default `http://localhost:5173`). Note the app uses a **hash
+router**, so real URLs look like `http://localhost:5173/#/login`.
 
 | Script | What it does |
 |---|---|
@@ -26,9 +48,105 @@ Then open the URL Vite prints (default `http://localhost:5173`) and log in with 
 | `npm run build` | Production build to `dist/` |
 | `npm run typecheck` | `tsc --noEmit` across `src/` — currently clean |
 
+### Backend commands
+
+| Command (from `backend/`) | What it does |
+|---|---|
+| `python -m uvicorn app.main:app --port 8000` | Run the API. `/docs` for Swagger UI |
+| `python -m alembic upgrade head` | Apply migrations |
+| `python -m alembic downgrade base` | Drop everything (verified clean) |
+| `python -m app.seed --reset` | Rebuild demo data |
+| `python -m app.check_storage` | Upload + read back a test image, to verify storage credentials |
+| `python -m pytest` | 100 tests |
+
+Prefix with `./venv/Scripts/` or activate the venv first:
+`source venv/Scripts/activate` (Git Bash) · `.\venv\Scripts\Activate.ps1` (PowerShell).
+
+`backend/.env` must contain `DATABASE_URL` and `JWT_SECRET` — copy `.env.example` and fill it in.
+Point the frontend elsewhere with `VITE_API_URL` in a root `.env.local`; it defaults to
+`http://127.0.0.1:8000`.
+
+## Capture storage (Cloudinary)
+
+Every face frame the employee app captures — check-in, check-out, and each session
+alert response — is uploaded and its reference stored on the row it belongs to, so the
+admin attendance detail screen can show the photo behind each timeline entry.
+
+`STORAGE_BACKEND` picks where the bytes live:
+
+| Value | Where frames go | Use when |
+|---|---|---|
+| `local` (default) | `backend/storage/`, gitignored | Development. Lost on redeploy |
+| `cloudinary` | Your Cloudinary account | Deployed, or testing from a phone |
+
+Reads always follow the stored reference, not the current setting, so switching backends
+leaves existing captures readable.
+
+### Setting up Cloudinary
+
+1. **Create a free account** at [cloudinary.com](https://cloudinary.com/users/register_free).
+   The free tier is far more than this project needs.
+
+2. **Copy your credentials.** Dashboard → the **Product Environment Credentials** panel on
+   the landing page (or ⚙ **Settings → API Keys**). You need three values:
+   `Cloud Name`, `API Key`, `API Secret`. Click the eye icon to reveal the secret.
+
+3. **Put them in `backend/.env`** — not `.env.example`, and never commit them:
+
+   ```ini
+   STORAGE_BACKEND=cloudinary
+   CLOUDINARY_CLOUD_NAME=your-cloud-name
+   CLOUDINARY_API_KEY=123456789012345
+   CLOUDINARY_API_SECRET=your-api-secret
+   CLOUDINARY_FOLDER=geoface-nexus
+   CLOUDINARY_DELIVERY_TYPE=authenticated
+   ```
+
+   The API secret signs uploads. Anyone holding it can write to your account, so it stays
+   server-side — it is never sent to the browser.
+
+4. **Verify it works** before relying on it:
+
+   ```bash
+   cd backend && python -m app.check_storage
+   ```
+
+   This uploads a test image, reads it back, and compares the bytes. A wrong API secret
+   fails here with a 401 instead of silently failing on someone's first check-in.
+
+5. **Restart the API.** Settings are read once per process.
+
+Nothing else changes: existing rows keep working, and new captures get Cloudinary URLs.
+
+### Why `authenticated` delivery
+
+These are photographs of employees' faces. With the default `upload` delivery type, a
+Cloudinary asset is served to anyone who has the URL — no login, no expiry. Setting
+`CLOUDINARY_DELIVERY_TYPE=authenticated` means the URL only works with Cloudinary's
+signature on it.
+
+The app never hands that URL to the browser regardless. `GET /attendance/marks/{id}/evidence`
+and `GET /alerts/{id}/evidence` check the caller's role first — admins see anyone's capture,
+employees only their own — then stream the bytes back. The stored URL never leaves the server.
+
+### What lands in Postgres
+
+The Cloudinary URL, on the row the capture belongs to:
+
+| Table | Column | Holds |
+|---|---|---|
+| `attendance_evidence` | `image_url` | The check-in / check-out frame |
+| `face_verification` | `captured_image_url` | The same frame, against the match result |
+| `alert_response` | `image_url` | The frame answering a session alert |
+| `face_template` | `enrolled_image_url` | The enrolment reference, for side-by-side comparison |
+
+Seeded demo captures are generated placeholder graphics, not photographs of anyone. They
+are stored under a `seed-` folder and the detail screen labels them as synthetic so they
+are never mistaken for evidence.
+
 ## Demo credentials
 
-Defined in `MOCK_CREDENTIALS` in [src/constants/index.ts](src/constants/index.ts) and checked client-side in [src/store/authStore.ts](src/store/authStore.ts).
+Created by the seed script ([backend/app/seed.py](backend/app/seed.py)) and checked by the API — `POST /auth/login` verifies a bcrypt hash and returns a JWT.
 
 | Role | Where | Credentials |
 |---|---|---|
@@ -48,7 +166,7 @@ To sign out of a stuck session, clear the `geoface-*` keys from `localStorage`.
 | Framework | React 18.3 |
 | Build | Vite 6.3 |
 | Language | TypeScript 5.8, `strict: true` |
-| Routing | React Router 7.13 (`createBrowserRouter`) |
+| Routing | React Router 7.13 (`createHashRouter`) |
 | State | Zustand 5 with the `persist` middleware |
 | Forms | react-hook-form 7.55 + Zod 3 via `@hookform/resolvers` |
 | Styling | Tailwind CSS 4 (CSS-first config) |
@@ -69,7 +187,7 @@ src/
   App.tsx               ErrorBoundary wrapping RouterProvider
 
   routes/
-    index.tsx           All 38 routes + catch-all, in one createBrowserRouter call
+    index.tsx           Every route + catch-all, in one createHashRouter call
     ProtectedRoute.tsx  Role gate (employee | admin)
 
   layouts/
@@ -154,8 +272,7 @@ All routes are declared in [src/routes/index.tsx](src/routes/index.tsx). [Protec
 | `/admin/alerts` | Session alerts |
 | `/admin/leaves` | Leave approvals |
 | `/admin/incidents` | Incident reports |
-| `/admin/verification` | Verification monitoring — **not linked in the sidebar** |
-| `/admin/reports` | Reports and CSV export |
+| `/admin/reports` | Seven report types, CSV and PDF export |
 | `/admin/audit-log` | Audit trail — **not linked in the sidebar** |
 | `/admin/notifications` | Admin notification feed |
 | `/admin/settings` | Settings |
@@ -248,7 +365,11 @@ A session runs three sequential steps, created by `createInitialSteps()`:
 
 Each step moves through `pending → processing → verified | failed`. [VerificationFlow.tsx](src/features/verification/VerificationFlow.tsx) renders all three phases plus the result screen, and calls `onComplete(success)` when done. Step timing is driven by `VERIFICATION_TIMEOUT_MS` (1500 ms) in [src/constants/index.ts](src/constants/index.ts).
 
-**Everything here is simulated.** No `getUserMedia`, no `geolocation`. In [VerificationFlow.tsx](src/features/verification/VerificationFlow.tsx) `isInside` is hardcoded `true` and `distance` is a fixed `35`m against a `100`m radius, so verification always succeeds. That component is the seam where real device APIs and a backend matching service would be wired in — the store, types, and result shape are already built for both outcomes, including `failStep()` and a `failureReason` on the result.
+**The server decides, not the client.** [VerificationFlow.tsx](src/features/verification/VerificationFlow.tsx) uses the real `getUserMedia` and `geolocation` APIs, then POSTs the captured frame and GPS fix to the backend. Everything the flow shows on-device — the step animation, the client's own liveness guess — is advisory. `POST /check-in` re-runs the geofence, anti-spoof and face match on the frame that actually arrived and returns the verdict, so a tampered client cannot mark itself present.
+
+Session alert responses go to `POST /alerts/{id}/respond`, which runs the same three checks. They are deliberately **not** attendance marks: an alert answer used to be posted as a check-in, which overwrote the day's real check-in time.
+
+The face engine itself is pluggable (`FACE_ENGINE`), and currently defaults to `stub` — see [Known limitations](#known-limitations--next-steps).
 
 ---
 
@@ -306,22 +427,19 @@ What changed:
 
 **Prototype boundaries** — expected for the current stage, but blockers for real use:
 
-- **No backend.** All data is mock and lives in `localStorage`; nothing is shared between devices or users.
-- **Auth is client-side only.** Credentials are hardcoded in [src/constants/index.ts](src/constants/index.ts), and `isAuthenticated` is an editable `localStorage` value — anyone can grant themselves admin from devtools.
-- **Verification is simulated.** No camera, no GPS, no face matching; it always passes. See [Verification flow](#verification-flow).
+- **Face matching is a stub.** `FACE_ENGINE=stub` is a deterministic stand-in, not a real model: it keys identity off the frame's leading bytes. The geofence, anti-tamper and evidence capture around it are real. DeepFace needs Python 3.12 (no TensorFlow wheels for 3.14); the engine interface is in [backend/app/services/face/](backend/app/services/face/) and swapping it changes nothing above that seam.
 
 **Code health** — worth fixing:
 
 - **Bundle size.** All 38 routes are eagerly imported, producing a 937 kB chunk. Converting to `React.lazy` would split it and finally put the unused `PageLoader` to work.
 - **Orphaned components.** `PageLoader`, `LoadingScreen`, and `EmptyState` in [src/components/](src/components/) are written but imported nowhere.
 - **No shared UI primitives.** The shadcn library lived in the deleted `src/app/` and was never replaced, so button and card classes are repeated inline — see the hand-written class strings in [VerificationFlow.tsx](src/features/verification/VerificationFlow.tsx#L110). Extracting a small `Button` / `Card` / `Badge` set would remove real duplication.
-- **Unreachable admin pages.** `/admin/verification` and `/admin/audit-log` are routed but missing from the [AdminLayout](src/layouts/AdminLayout.tsx) sidebar.
 - **Unused route constants.** `EMPLOYEE_ROUTES` and `ADMIN_ROUTES` in [src/constants/index.ts](src/constants/index.ts) are referenced nowhere — every path is hardcoded in the router and the nav arrays. Two of their entries (`/check-in/result`, `/alerts/:id/verify`) name routes that don't exist.
 - **Catch-all ignores role.** `*` redirects everyone to `/login`, so a signed-in admin hitting a bad admin URL lands on the employee login.
 - **Dead build config.** `figmaAssetResolver` in [vite.config.ts](vite.config.ts) resolves `figma:asset/*` to `src/assets/`, but no such imports remain and that directory doesn't exist. The root `default_shadcn_theme.css` is likewise unreferenced.
 - **No tests, linter, or CI.** `npm run typecheck` is currently the only automated check.
 
-**Deployment note:** `createBrowserRouter` uses real URLs, so any static host must rewrite unmatched paths to `index.html` or every deep link will 404 on refresh.
+**Deployment note:** `createHashRouter` keeps routes after a `#`, so no static host needs an SPA rewrite rule and deep links survive a refresh. This is also what makes the app work when packaged with Capacitor, where pages load from `file://`.
 
 ---
 
