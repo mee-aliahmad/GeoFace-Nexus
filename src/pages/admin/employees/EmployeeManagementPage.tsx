@@ -1,12 +1,14 @@
 import { useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { UserPlus, Download, Eye, Edit, UserX } from 'lucide-react';
-import { employees } from '@/data/employees';
-import { sites } from '@/data/sites';
+import { useEmployeeStore } from '@/store/employeeStore';
+import { useSiteStore } from '@/store/siteStore';
 
 const statusBadge: Record<string, string> = { active: 'bg-green-50 text-green-600 border-green-200', inactive: 'bg-gray-100 text-gray-500 border-gray-200' };
 
 export default function EmployeeManagementPage() {
+  const employees = useEmployeeStore((s) => s.employees);
+  const sites = useSiteStore((s) => s.sites);
   const navigate = useNavigate();
   const [search, setSearch] = useState('');
   const [roleFilter, setRoleFilter] = useState('');
@@ -45,7 +47,7 @@ export default function EmployeeManagementPage() {
                 const site = sites.find((s) => s.id === e.assignedSiteId);
                 return (
                   <tr key={e.id} className="text-sm hover:bg-gray-50 transition-colors">
-                    <td className="px-4 py-3 font-mono text-xs text-gray-500">{e.id}</td>
+                    <td className="px-4 py-3 font-mono text-xs text-gray-500">{e.employeeCode}</td>
                     <td className="px-4 py-3"><div className="flex items-center gap-2"><div className="w-7 h-7 rounded-full bg-[#1E3A8A]/10 flex items-center justify-center text-[#1E3A8A] text-xs font-semibold">{e.name[0]}</div><span className="font-medium text-gray-900">{e.name}</span></div></td>
                     <td className="px-4 py-3 text-gray-600">{e.designation}</td>
                     <td className="px-4 py-3 text-gray-600">{e.phone}</td>

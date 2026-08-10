@@ -1,32 +1,134 @@
 import { useState } from 'react';
+import { useNavigate } from 'react-router-dom';
+import { Eye, Send } from 'lucide-react';
 import { useAlertStore } from '@/store/alertStore';
-import { Download, Eye, Bell } from 'lucide-react';
-import { exportToCSV } from '@/utils/csvExport';
 
-const statusBadge: Record<string, string> = { verified: 'bg-green-50 text-green-600', pending: 'bg-amber-50 text-amber-600', missed: 'bg-red-50 text-red-500', failed: 'bg-orange-50 text-orange-600' };
+const statusStyles: Record<string, string> = {
+  verified: 'bg-green-50 text-green-600',
+  pending: 'bg-amber-50 text-amber-600',
+  missed: 'bg-red-50 text-red-500',
+  failed: 'bg-red-50 text-red-500',
+};
+
+/** Renders one of the three per-check columns.
+ *  Tri-state: null means the check never ran, so the cell shows an em dash
+ *  rather than implying a pass or a failure. */
+function CheckCell({ value, failLabel }: { value: boolean | null | undefined; failLabel: string }) {
+  if (value === null || value === undefined) {
+    return <span className="text-gray-300">—</span>;
+  }
+  return value ? (
+    <span className="px-2.5 py-1 text-[11px] font-semibold rounded-full bg-green-50 text-green-600">Verified</span>
+  ) : (
+    <span className="px-2.5 py-1 text-[11px] font-semibold rounded-full bg-red-50 text-red-500">{failLabel}</span>
+  );
+}
+
+/** "10:34 AM", or an em dash when there is no timestamp. */
+function clock(value: string | null | undefined) {
+  if (!value) return <span className="text-gray-300">—</span>;
+  const d = new Date(value);
+  if (Number.isNaN(d.getTime())) return <span className="text-gray-300">—</span>;
+  return <>{d.toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit' })}</>;
+}
 
 export default function SessionAlertsPage() {
+  const navigate = useNavigate();
   const alerts = useAlertStore((s) => s.alerts);
+  const [search, setSearch] = useState('');
   const [statusFilter, setStatusFilter] = useState('');
-  const [dateFilter, setDateFilter] = useState('');
-  const filtered = alerts.filter((a) => (!statusFilter || a.status === statusFilter) && (!dateFilter || a.date === dateFilter));
+  const [dateFrom, setDateFrom] = useState('');
+  const [dateTo, setDateTo] = useState('');
+
+  // Coalesced: employeeName and siteName are nullable in the API schema.
+  const matches = (value: string | undefined | null, needle: string) =>
+    (value ?? '').toLowerCase().includes(needle);
+
+  const filtered = alerts.filter((a) => {
+    if (statusFilter && a.status !== statusFilter) return false;
+    if (dateFrom && (a.date ?? '') < dateFrom) return false;
+    if (dateTo && (a.date ?? '') > dateTo) return false;
+    if (!search.trim()) return true;
+    const needle = search.trim().toLowerCase();
+    return matches(a.employeeName, needle) || matches(a.siteName, needle);
+  });
+
+  const today = new Date().toISOString().split('T')[0];
+  const todayCount = alerts.filter((a) => a.date === today).length;
 
   return (
     <div>
-      <div className="grid grid-cols-4 gap-4 mb-6">
-        {[{ label: 'Verified', value: alerts.filter((a) => a.status === 'verified').length, color: 'text-green-600', bg: 'bg-green-50' }, { label: 'Pending', value: alerts.filter((a) => a.status === 'pending').length, color: 'text-amber-600', bg: 'bg-amber-50' }, { label: 'Missed', value: alerts.filter((a) => a.status === 'missed').length, color: 'text-red-600', bg: 'bg-red-50' }, { label: 'Failed', value: alerts.filter((a) => a.status === 'failed').length, color: 'text-orange-600', bg: 'bg-orange-50' }].map((s) => (
-          <div key={s.label} className="bg-white rounded-xl border border-gray-200 shadow-sm p-4"><div className={`w-9 h-9 rounded-lg ${s.bg} flex items-center justify-center mb-2`}><Bell className={`w-4.5 h-4.5 ${s.color}`} /></div><p className="text-2xl font-bold text-gray-900">{s.value}</p><p className="text-xs text-gray-500">{s.label}</p></div>
-        ))}
+      <div className="flex items-center justify-between mb-6">
+        <p className="text-sm text-gray-500">{todayCount} total alerts today</p>
+        <button className="px-4 py-2.5 bg-green-600 text-white rounded-lg text-sm font-medium flex items-center gap-2 hover:bg-green-700">
+          <Send className="w-4 h-4" />Send Manual Alert
+        </button>
       </div>
+
       <div className="bg-white rounded-xl border border-gray-200 shadow-sm overflow-hidden">
-        <div className="p-4 border-b border-gray-100 flex gap-3 justify-between">
-          <div className="flex gap-3"><input type="date" value={dateFilter} onChange={(e) => setDateFilter(e.target.value)} className="px-3 py-2 border border-gray-200 rounded-lg text-sm" /><select value={statusFilter} onChange={(e) => setStatusFilter(e.target.value)} className="px-3 py-2 border border-gray-200 rounded-lg text-sm bg-white"><option value="">All Status</option>{['verified', 'pending', 'missed', 'failed'].map((s) => <option key={s} value={s}>{s}</option>)}</select></div>
-          <button onClick={() => exportToCSV(filtered as any, 'session_alerts', [{ key: 'date', label: 'Date' }, { key: 'employeeName', label: 'Employee' }, { key: 'siteName', label: 'Site' }, { key: 'scheduledTime', label: 'Scheduled' }, { key: 'responseTime', label: 'Response' }, { key: 'status', label: 'Status' }])} className="px-3 py-2 border border-gray-200 rounded-lg text-sm text-gray-600 flex items-center gap-2 hover:bg-gray-50"><Download className="w-4 h-4" />Export</button>
+        <div className="p-4 border-b border-gray-100 flex flex-wrap items-center gap-3">
+          <input
+            value={search}
+            onChange={(e) => setSearch(e.target.value)}
+            placeholder="Search employee or site..."
+            className="px-3 py-2.5 border border-gray-200 rounded-lg text-sm flex-1 min-w-64 focus:outline-none focus:ring-2 focus:ring-blue-500"
+          />
+          <div className="flex items-center gap-2">
+            <input type="date" value={dateFrom} onChange={(e) => setDateFrom(e.target.value)}
+              className="px-3 py-2.5 border border-gray-200 rounded-lg text-sm" />
+            <span className="text-gray-400">–</span>
+            <input type="date" value={dateTo} onChange={(e) => setDateTo(e.target.value)}
+              className="px-3 py-2.5 border border-gray-200 rounded-lg text-sm" />
+          </div>
+          <select value={statusFilter} onChange={(e) => setStatusFilter(e.target.value)}
+            className="px-3 py-2.5 border border-gray-200 rounded-lg text-sm bg-white">
+            <option value="">All Status</option>
+            <option value="verified">Verified</option>
+            <option value="pending">Pending</option>
+            <option value="missed">Missed</option>
+            <option value="failed">Failed</option>
+          </select>
         </div>
-        <div className="overflow-x-auto"><table className="w-full"><thead><tr className="bg-gray-50 text-xs text-gray-500 uppercase border-b border-gray-100">{['Date', 'Employee', 'Site', 'Scheduled', 'Deadline', 'Response', 'Location', 'Face', 'Status'].map((h) => <th key={h} className="px-4 py-3 text-left font-medium">{h}</th>)}</tr></thead>
-          <tbody className="divide-y divide-gray-100">{filtered.map((a) => (
-            <tr key={a.id} className="text-sm hover:bg-gray-50"><td className="px-4 py-3 text-gray-600">{a.date}</td><td className="px-4 py-3 font-medium text-gray-900">{a.employeeName}</td><td className="px-4 py-3 text-gray-600">{a.siteName}</td><td className="px-4 py-3 text-gray-600">{a.scheduledTime}</td><td className="px-4 py-3 text-gray-600">{a.responseDeadline}</td><td className="px-4 py-3 text-gray-600">{a.responseTime || '—'}</td><td className="px-4 py-3">{a.locationVerified ? '✓' : '✗'}</td><td className="px-4 py-3">{a.faceVerified ? '✓' : '✗'}</td><td className="px-4 py-3"><span className={`px-2 py-0.5 text-[10px] font-semibold rounded capitalize ${statusBadge[a.status]}`}>{a.status}</span></td></tr>
-          ))}</tbody></table></div>
+
+        <div className="overflow-x-auto">
+          <table className="w-full">
+            <thead>
+              <tr className="bg-gray-50 text-xs text-gray-500 uppercase border-b border-gray-100">
+                {['Alert ID', 'Employee', 'Site', 'Scheduled', 'Deadline', 'Responded', 'Status', 'Location', 'Face', 'Liveness', ''].map((h) => (
+                  <th key={h} className="px-4 py-3 text-left font-medium tracking-wide">{h}</th>
+                ))}
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-gray-100">
+              {filtered.map((a) => (
+                <tr key={a.id} className="text-sm hover:bg-gray-50 transition-colors">
+                  <td className="px-4 py-4 font-mono text-xs text-gray-500">{a.alertCode ?? '-'}</td>
+                  <td className="px-4 py-4 font-bold text-gray-900">{a.employeeName}</td>
+                  <td className="px-4 py-4 text-gray-600">{a.siteName ?? '-'}</td>
+                  <td className="px-4 py-4 text-gray-600">{clock(a.scheduledTime)}</td>
+                  <td className="px-4 py-4 text-gray-600">{clock(a.responseDeadline)}</td>
+                  <td className="px-4 py-4 text-gray-600">{clock(a.responseTime)}</td>
+                  <td className="px-4 py-4">
+                    <span className={`px-2.5 py-1 text-[11px] font-semibold rounded-full capitalize ${statusStyles[a.status]}`}>
+                      {a.status}
+                    </span>
+                  </td>
+                  <td className="px-4 py-4"><CheckCell value={a.locationVerified} failLabel="Outside Geofence" /></td>
+                  <td className="px-4 py-4"><CheckCell value={a.faceVerified} failLabel="Face Not Matched" /></td>
+                  <td className="px-4 py-4"><CheckCell value={a.livenessVerified} failLabel="Liveness Failed" /></td>
+                  <td className="px-4 py-4">
+                    <button onClick={() => navigate(`/admin/alerts/${a.id}`)} title="View" className="text-gray-400 hover:text-blue-600 transition-colors">
+                      <Eye className="w-[18px] h-[18px]" />
+                    </button>
+                  </td>
+                </tr>
+              ))}
+              {filtered.length === 0 && (
+                <tr><td colSpan={11} className="px-4 py-10 text-center text-sm text-gray-400">No alerts match your filters</td></tr>
+              )}
+            </tbody>
+          </table>
+        </div>
       </div>
     </div>
   );

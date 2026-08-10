@@ -3,6 +3,10 @@ import { MapPin, Clock, CheckCircle, XCircle, Navigation } from 'lucide-react';
 import { useAuthStore } from '@/store/authStore';
 import { useShiftStore } from '@/store/shiftStore';
 import { useAttendanceStore } from '@/store/attendanceStore';
+import { useSiteStore } from '@/store/siteStore';
+import { useGeolocation } from '@/hooks/useGeolocation';
+import { checkGeofence } from '@/lib/geo';
+import { GeofenceMap } from '@/components/GeofenceMap';
 
 export default function CheckInPage() {
   const navigate = useNavigate();
@@ -13,24 +17,24 @@ export default function CheckInPage() {
   const activeShift = getActiveShift(employeeId);
   const alreadyCheckedIn = isCheckedIn(employeeId);
 
-  const isInsideGeofence = true;
-  const currentShift = activeShift
-    ? {
-        site: activeShift.siteName,
-        address: '123 Main Street, Downtown',
-        startTime: activeShift.startTime,
-        endTime: activeShift.endTime,
-        distance: 35,
-        radius: 100,
-      }
-    : {
-        site: 'Central Plaza Shopping Mall',
-        address: '123 Main Street, Downtown',
-        startTime: '08:00 AM',
-        endTime: '08:00 PM',
-        distance: 35,
-        radius: 100,
-      };
+  // Real site + real GPS, replacing the hardcoded "always inside, 35m away".
+  const site = useSiteStore((s) => (activeShift ? s.getById(activeShift.siteId) : undefined));
+  const { position, error: locationError, loading: locating } = useGeolocation(true);
+
+  const fence = site && position
+    ? checkGeofence(site.latitude, site.longitude, site.radius, position.latitude, position.longitude)
+    : null;
+  // Advisory only — the server re-runs this check on /check-in (doc §3.1).
+  const isInsideGeofence = fence?.inside ?? false;
+  const currentShift = {
+    site: activeShift?.siteName ?? '',
+    address: site?.address ?? '',
+    startTime: activeShift?.startTime ?? '',
+    endTime: activeShift?.endTime ?? '',
+    // Real measured distance instead of a hardcoded 35m.
+    distance: fence ? Math.round(fence.distanceM) : null,
+    radius: site?.radius ?? null,
+  };
 
   if (!activeShift) {
     return (
@@ -48,8 +52,9 @@ export default function CheckInPage() {
       <div className="h-screen flex flex-col items-center justify-center px-6 text-center">
         <div className="bg-secondary/10 p-6 rounded-full mb-4"><Navigation className="w-16 h-16 text-secondary" /></div>
         <h2 className="text-xl font-bold text-foreground mb-2">Already Checked In</h2>
-        <p className="text-sm text-muted-foreground mb-6">You've already marked your attendance for this shift</p>
-        <button onClick={() => navigate('/dashboard')} className="w-full max-w-xs py-3 bg-primary text-primary-foreground rounded-xl font-semibold">Go to Dashboard</button>
+        <p className="text-sm text-muted-foreground mb-6">Your shift is in progress. Check out when it ends.</p>
+        <button onClick={() => navigate('/check-out')} className="w-full max-w-xs py-3 bg-primary text-primary-foreground rounded-xl font-semibold">Go to Check-Out</button>
+        <button onClick={() => navigate('/dashboard')} className="w-full max-w-xs py-3 mt-2 text-muted-foreground font-medium">Back to Dashboard</button>
       </div>
     );
   }
@@ -115,17 +120,59 @@ export default function CheckInPage() {
                   {isInsideGeofence ? 'Inside Assigned Site' : 'Outside Assigned Site'}
                 </h3>
                 <p className="text-sm text-foreground">
-                  You are <span className="font-semibold">{currentShift.distance}m</span> from site center
+                  {locating
+                    ? 'Getting your location...'
+                    : currentShift.distance !== null
+                      ? <>You are <span className="font-semibold">{currentShift.distance}m</span> from site center</>
+                      : 'Location not available yet'}
                 </p>
                 <p className="text-xs text-muted-foreground mt-0.5">
-                  Allowed radius: {currentShift.radius}m
+                  {currentShift.radius !== null ? `Allowed radius: ${currentShift.radius}m` : 'No geofence set for this site'}
                 </p>
               </div>
             </div>
           </div>
         </div>
 
-        <div className="bg-card rounded-2xl border border-border shadow-sm p-5 bg-muted/30 mb-4">
+        {/* Live map: site geofence plus the employee's own position. */}
+        <div className="bg-card rounded-2xl border border-border shadow-sm p-5 mb-4">
+          <div className="flex items-center justify-between mb-3">
+            <h3 className="font-bold text-foreground">Your Location</h3>
+            {position && (
+              <span className="text-[11px] text-muted-foreground">±{Math.round(position.accuracy)}m accuracy</span>
+            )}
+          </div>
+
+          {locationError ? (
+            <div className="rounded-xl border border-danger/20 bg-danger/5 p-4 text-sm text-danger">
+              {locationError}
+              <p className="mt-1 text-xs text-muted-foreground">
+                Camera and location need HTTPS — on a phone, open the deployed URL rather than a LAN address.
+              </p>
+            </div>
+          ) : site ? (
+            <GeofenceMap
+              latitude={site.latitude}
+              longitude={site.longitude}
+              radius={site.radius}
+              device={position}
+              inside={isInsideGeofence}
+              label={site.name}
+              className="w-full h-56"
+            />
+          ) : (
+            <div className="rounded-xl bg-muted p-4 text-sm text-muted-foreground">
+              This shift's site has no coordinates on record.
+            </div>
+          )}
+
+          <p className="mt-3 text-[11px] text-muted-foreground">
+            The blue circle is the geofence. Your marker turns green once you are inside it.
+            The server re-checks your position when you submit.
+          </p>
+        </div>
+
+        <div className="rounded-2xl border border-border shadow-sm p-5 bg-muted/30 mb-4">
           <h3 className="font-bold text-foreground mb-3">What happens next?</h3>
           <div className="space-y-3">
             <div className="flex items-start gap-3">

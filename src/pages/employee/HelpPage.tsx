@@ -80,7 +80,7 @@ export default function HelpPage() {
           </div>
         </div>
 
-        <div className="bg-card rounded-2xl border border-accent/20 shadow-sm p-5 bg-accent/5">
+        <div className="rounded-2xl border border-accent/20 shadow-sm p-5 bg-accent/5">
           <div className="flex items-start gap-3">
             <div className="bg-accent/10 p-3 rounded-xl">
               <Phone className="w-6 h-6 text-accent" />

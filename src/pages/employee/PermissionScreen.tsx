@@ -1,12 +1,16 @@
 import { useNavigate } from 'react-router-dom';
 import { MapPin, Camera } from 'lucide-react';
+import { useAuthStore } from '@/store/authStore';
 
 export default function PermissionScreen() {
   const navigate = useNavigate();
+  const faceEnrolled = useAuthStore((s) => s.user?.faceEnrolled ?? false);
 
   const handleContinue = () => {
     localStorage.setItem('gfn_permissions_granted', 'true');
-    navigate('/dashboard', { replace: true });
+    // A new hire has no face template yet, and every check-in would fail
+    // without one, so enrolment comes before the app proper.
+    navigate(faceEnrolled ? '/dashboard' : '/setup-photo', { replace: true });
   };
 
   return (
@@ -48,7 +52,7 @@ export default function PermissionScreen() {
                 </div>
               </div>
 
-              <div className="bg-card rounded-2xl border border-border shadow-sm p-5 bg-muted/50">
+              <div className="rounded-2xl border border-border shadow-sm p-5 bg-muted/50">
                 <p className="text-sm text-muted-foreground">
                   🔒 <span className="font-semibold">Privacy Notice:</span> Verification is only used for attendance and shift alerts. Your data is securely stored and never shared.
                 </p>

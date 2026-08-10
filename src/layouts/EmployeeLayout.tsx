@@ -1,5 +1,7 @@
 import { Outlet, useLocation, useNavigate } from 'react-router-dom';
 import { Home, Clock, Bell, AlertCircle, User } from 'lucide-react';
+import { useHydrateStores } from '@/hooks/useHydrateStores';
+import { LoadingScreen } from '@/components/LoadingScreen';
 
 const navItems = [
   { path: '/dashboard', icon: Home, label: 'Home' },
@@ -12,7 +14,11 @@ const navItems = [
 export function EmployeeLayout() {
   const location = useLocation();
   const navigate = useNavigate();
+  const hydrated = useHydrateStores();
   const hideNav = ['/login', '/check-in/verify', '/check-in/result'].some((p) => location.pathname.startsWith(p)) || location.pathname.match(/\/alerts\/.*\/verify/);
+
+  // Hold until the stores have loaded — see useHydrateStores.
+  if (!hydrated) return <LoadingScreen message="Loading your shifts..." />;
 
   return (
     <div className="min-h-screen bg-background flex justify-center">
@@ -20,8 +26,10 @@ export function EmployeeLayout() {
         <main className="flex-1">
           <Outlet />
         </main>
+        {/* z-[900] on the nav: above Leaflet's map panes (400) so the map can
+            never paint over it, below Leaflet's popup layer (1000). */}
         {!hideNav && (
-          <nav className="sticky bottom-0 bg-card border-t border-border px-2 pb-safe z-40">
+          <nav className="sticky bottom-0 bg-card border-t border-border px-2 pb-safe z-[900]">
             <div className="flex items-center justify-around">
               {navItems.map(({ path, icon: Icon, label }) => {
                 const active = location.pathname === path || location.pathname.startsWith(path + '/');

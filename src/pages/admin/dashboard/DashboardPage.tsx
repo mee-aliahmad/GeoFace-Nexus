@@ -9,8 +9,8 @@ import { useAttendanceStore } from '@/store/attendanceStore';
 import { useAlertStore } from '@/store/alertStore';
 import { useLeaveStore } from '@/store/leaveStore';
 import { useIncidentStore } from '@/store/incidentStore';
-import { employees } from '@/data/employees';
-import { sites } from '@/data/sites';
+import { useEmployeeStore } from '@/store/employeeStore';
+import { useSiteStore } from '@/store/siteStore';
 
 const attendanceData = [
   { site: 'Site A', Present: 12, Absent: 2, Late: 1 },
@@ -75,6 +75,8 @@ function StatusBadge({ variant, label }: { variant: string; label?: string }) {
 }
 
 export default function AdminDashboardPage() {
+  const employees = useEmployeeStore((s) => s.employees);
+  const sites = useSiteStore((s) => s.sites);
   const navigate = useNavigate();
   const shifts = useShiftStore((s) => s.shifts);
   const records = useAttendanceStore((s) => s.records);

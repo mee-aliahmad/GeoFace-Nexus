@@ -1,16 +1,22 @@
-import { createBrowserRouter, Navigate } from 'react-router-dom';
+// Hash router, not browser router: inside the packaged Capacitor app the web
+// layer is served from file://, where path-based routes 404 on reload. It also
+// removes the SPA-rewrite requirement on the static host serving the iOS PWA.
+import { createHashRouter, Navigate } from 'react-router-dom';
 import { EmployeeLayout } from '@/layouts/EmployeeLayout';
 import { AdminLayout } from '@/layouts/AdminLayout';
 import { ProtectedRoute } from './ProtectedRoute';
+import { useAuthStore } from '@/store/authStore';
 
 // Employee Pages
 import LoginPage from '@/pages/employee/LoginPage';
 import SplashScreen from '@/pages/employee/SplashScreen';
 import PermissionScreen from '@/pages/employee/PermissionScreen';
+import ProfilePictureSetupScreen from '@/pages/employee/ProfilePictureSetupScreen';
 import DashboardPage from '@/pages/employee/dashboard/DashboardPage';
 import ShiftsPage from '@/pages/employee/shifts/ShiftsPage';
 import ShiftDetailPage from '@/pages/employee/shifts/ShiftDetailPage';
 import CheckInPage from '@/pages/employee/attendance/CheckInPage';
+import CheckOutPage from '@/pages/employee/attendance/CheckOutPage';
 import VerificationPage from '@/pages/employee/attendance/VerificationPage';
 import AttendanceHistoryPage from '@/pages/employee/attendance/AttendanceHistoryPage';
 import AlertsPage from '@/pages/employee/alerts/AlertsPage';
@@ -34,17 +40,30 @@ import SiteDetailPage from '@/pages/admin/sites/SiteDetailPage';
 import AddEditSitePage from '@/pages/admin/sites/AddEditSitePage';
 import ShiftManagementPage from '@/pages/admin/shifts/ShiftManagementPage';
 import AssignShiftPage from '@/pages/admin/shifts/AssignShiftPage';
+import AdminShiftDetailPage from '@/pages/admin/shifts/ShiftDetailPage';
 import AttendanceMonitoringPage from '@/pages/admin/attendance/AttendanceMonitoringPage';
+import AttendanceDetailPage from '@/pages/admin/attendance/AttendanceDetailPage';
 import SessionAlertsPage from '@/pages/admin/alerts/SessionAlertsPage';
+import SessionAlertDetailPage from '@/pages/admin/alerts/SessionAlertDetailPage';
 import LeaveRequestsPage from '@/pages/admin/leaves/LeaveRequestsPage';
+import LeaveRequestDetailPage from '@/pages/admin/leaves/LeaveRequestDetailPage';
 import IncidentReportsPage from '@/pages/admin/incidents/IncidentReportsPage';
-import VerificationMonitoringPage from '@/pages/admin/verification/VerificationMonitoringPage';
+import IncidentDetailPage from '@/pages/admin/incidents/IncidentDetailPage';
 import ReportsPage from '@/pages/admin/reports/ReportsPage';
 import AuditLogPage from '@/pages/admin/audit/AuditLogPage';
 import SettingsPage from '@/pages/admin/settings/SettingsPage';
 import AdminNotificationsPage from '@/pages/admin/notifications/AdminNotificationsPage';
 
-export const router = createBrowserRouter([
+
+/** Sends the visitor wherever their role belongs. */
+function RoleAwareRedirect() {
+  const { isAuthenticated, role } = useAuthStore();
+  if (isAuthenticated && role === 'admin') return <Navigate to="/admin/dashboard" replace />;
+  if (isAuthenticated && role === 'employee') return <Navigate to="/dashboard" replace />;
+  return <Navigate to="/login" replace />;
+}
+
+export const router = createHashRouter([
   // Root → Splash Screen
   { path: '/', element: <SplashScreen /> },
 
@@ -52,7 +71,8 @@ export const router = createBrowserRouter([
   { path: '/login', element: <LoginPage /> },
 
   // Permission Screen (after login, before dashboard)
-  { path: '/permissions', element: <ProtectedRoute requiredRole="employee"><PermissionScreen /></ProtectedRoute> },
+  { path: '/permissions', element: <ProtectedRoute requiredRole="employee" allowUnenrolled><PermissionScreen /></ProtectedRoute> },
+  { path: '/setup-photo', element: <ProtectedRoute requiredRole="employee" allowUnenrolled><ProfilePictureSetupScreen /></ProtectedRoute> },
 
   // Employee App
   {
@@ -62,6 +82,7 @@ export const router = createBrowserRouter([
       { path: '/shifts', element: <ShiftsPage /> },
       { path: '/shifts/:id', element: <ShiftDetailPage /> },
       { path: '/check-in', element: <CheckInPage /> },
+      { path: '/check-out', element: <CheckOutPage /> },
       { path: '/attendance-history', element: <AttendanceHistoryPage /> },
       { path: '/alerts', element: <AlertsPage /> },
       { path: '/alerts/:id', element: <SessionAlertPage /> },
@@ -79,6 +100,7 @@ export const router = createBrowserRouter([
     element: <ProtectedRoute requiredRole="employee"><EmployeeLayout /></ProtectedRoute>,
     children: [
       { path: '/check-in/verify', element: <VerificationPage /> },
+      { path: '/check-out/verify', element: <VerificationPage /> },
     ],
   },
 
@@ -97,14 +119,20 @@ export const router = createBrowserRouter([
       { path: '/admin/employees/:id', element: <EmployeeDetailPage /> },
       { path: '/admin/sites', element: <SitesPage /> },
       { path: '/admin/sites/new', element: <AddEditSitePage /> },
+      { path: '/admin/sites/edit/:id', element: <AddEditSitePage /> },
       { path: '/admin/sites/:id', element: <SiteDetailPage /> },
       { path: '/admin/shifts', element: <ShiftManagementPage /> },
       { path: '/admin/shifts/assign', element: <AssignShiftPage /> },
+      { path: '/admin/shifts/edit/:id', element: <AssignShiftPage /> },
+      { path: '/admin/shifts/:id', element: <AdminShiftDetailPage /> },
       { path: '/admin/attendance', element: <AttendanceMonitoringPage /> },
+      { path: '/admin/attendance/:id', element: <AttendanceDetailPage /> },
       { path: '/admin/alerts', element: <SessionAlertsPage /> },
+      { path: '/admin/alerts/:id', element: <SessionAlertDetailPage /> },
       { path: '/admin/leaves', element: <LeaveRequestsPage /> },
+      { path: '/admin/leaves/:id', element: <LeaveRequestDetailPage /> },
       { path: '/admin/incidents', element: <IncidentReportsPage /> },
-      { path: '/admin/verification', element: <VerificationMonitoringPage /> },
+      { path: '/admin/incidents/:id', element: <IncidentDetailPage /> },
       { path: '/admin/reports', element: <ReportsPage /> },
       { path: '/admin/audit-log', element: <AuditLogPage /> },
       { path: '/admin/notifications', element: <AdminNotificationsPage /> },
@@ -112,6 +140,7 @@ export const router = createBrowserRouter([
     ],
   },
 
-  // Catch-all
-  { path: '*', element: <Navigate to="/login" replace /> },
+  // Catch-all — role-aware, so a signed-in admin hitting a bad URL lands on
+  // the admin dashboard instead of the employee login.
+  { path: '*', element: <RoleAwareRedirect /> },
 ]);

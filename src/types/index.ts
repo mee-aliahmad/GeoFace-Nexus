@@ -18,11 +18,17 @@ export interface User {
   avatar?: string;
   designation?: string;
   department?: string;
+  /** Whether a face template exists. False sends a new hire to /setup-photo.
+   *  Server-derived — never trust a local flag for this. */
+  faceEnrolled: boolean;
 }
 
 // ─── Employee ───────────────────────────────────────────
 export interface Employee {
+  /** Opaque UUID from the API — not the human-readable code (doc §5.5). */
   id: string;
+  /** Human-readable code, e.g. "EMP001". This is what the UI displays. */
+  employeeCode: string;
   name: string;
   email: string;
   phone: string;
@@ -37,20 +43,29 @@ export interface Employee {
 
 // ─── Site ───────────────────────────────────────────────
 export interface Site {
+  /** Opaque UUID. */
   id: string;
+  /** Human-readable code, e.g. "S001" — what the admin table displays. */
+  siteCode: string;
   name: string;
   address: string;
   latitude: number;
   longitude: number;
   radius: number;
+  /** Supervisor's display name, resolved by join. */
   supervisor: string;
+  /** FK to the supervising user — what the edit form's picker binds to. */
+  supervisorId?: string;
   status: SiteStatusType;
   employeeCount: number;
 }
 
 // ─── Shift ──────────────────────────────────────────────
 export interface Shift {
+  /** Opaque UUID. */
   id: string;
+  /** Human-readable code, e.g. "SH001" — what the admin table displays. */
+  shiftCode: string;
   employeeId: string;
   employeeName: string;
   siteId: string;
@@ -70,16 +85,25 @@ export interface AttendanceRecord {
   id: string;
   employeeId: string;
   employeeName: string;
+  /** Joined for the monitoring table's ID column. */
+  employeeCode?: string;
+  designation?: string;
+  phone?: string;
   siteId: string;
   siteName: string;
+  siteAddress?: string;
+  siteRadius?: number | null;
   shiftId: string;
   date: string;
   checkInTime: string | null;
   checkOutTime: string | null;
   totalHours: number | null;
-  locationVerified: boolean;
-  faceVerified: boolean;
-  livenessVerified: boolean;
+  /** Tri-state: null means the check never ran. An absent employee has no
+   *  verification rows, which is not the same as failing every check. */
+  locationVerified: boolean | null;
+  faceVerified: boolean | null;
+  livenessVerified: boolean | null;
+  matchScore?: number | null;
   status: AttendanceStatusType;
   verificationSessionId?: string;
 }
@@ -87,18 +111,34 @@ export interface AttendanceRecord {
 // ─── Alert ──────────────────────────────────────────────
 export interface Alert {
   id: string;
+  /** Human-readable code, e.g. "AL001". */
+  alertCode?: string;
   employeeId: string;
   employeeName: string;
+  employeeCode?: string;
+  /** Joined for the detail screen's Employee card. */
+  designation?: string;
+  phone?: string;
   siteId: string;
   siteName: string;
+  /** Joined for the detail screen's Site card. */
+  siteAddress?: string;
+  siteRadius?: number | null;
+  siteLatitude?: number | null;
+  siteLongitude?: number | null;
   shiftId: string;
+  shiftCode?: string;
+  /** alert.message — rendered as the Notes panel. */
+  message?: string;
   scheduledTime: string;
   responseDeadline: string;
   responseTime: string | null;
   status: AlertStatusType;
-  locationVerified: boolean;
-  faceVerified: boolean;
-  livenessVerified: boolean;
+  /** Tri-state: null means the check never ran, so the table shows "—".
+   *  A boolean alone could not distinguish "not attempted" from "failed". */
+  locationVerified: boolean | null;
+  faceVerified: boolean | null;
+  livenessVerified: boolean | null;
   date: string;
 }
 
@@ -107,7 +147,13 @@ export interface LeaveRequest {
   id: string;
   employeeId: string;
   employeeName: string;
+  /** Joined for the admin table's ID column. */
+  employeeCode?: string;
+  designation?: string;
   shiftId?: string;
+  /** Joined for the detail screen's "SH001 · 08:00-16:00" line. */
+  shiftCode?: string;
+  shiftTime?: string;
   siteName: string;
   leaveDate: string;
   leaveType: LeaveTypeValue;
@@ -120,12 +166,18 @@ export interface LeaveRequest {
 // ─── Incident ───────────────────────────────────────────
 export interface Incident {
   id: string;
+  /** Human-readable code, e.g. "INC001". */
+  incidentCode?: string;
   title: string;
   description: string;
   employeeId: string;
   employeeName: string;
+  /** Joined for the detail screen's reporter block. */
+  employeeCode?: string;
+  designation?: string;
   siteId: string;
   siteName: string;
+  location?: string;
   severity: IncidentSeverityType;
   status: IncidentStatusType;
   date: string;

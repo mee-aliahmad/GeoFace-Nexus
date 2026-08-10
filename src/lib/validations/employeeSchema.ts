@@ -8,6 +8,7 @@ export const employeeSchema = z.object({
   designation: z.string().min(1, 'Please select a designation'),
   department: z.string().min(1, 'Department is required'),
   password: z.string().min(8, 'Password must be at least 8 characters').optional().or(z.literal('')),
+  assignedSiteId: z.string().optional().or(z.literal('')),
   status: z.enum(['active', 'inactive']),
 });
 

@@ -2,12 +2,14 @@ import { Outlet, useLocation, useNavigate, Link } from 'react-router-dom';
 import {
   LayoutDashboard, Users, MapPin, Clock, ClipboardList,
   Bell, Calendar, FileWarning, BarChart3, BellRing,
-  Settings, LogOut, Shield, Search
+  Settings, LogOut, Shield, Search, ScrollText
 } from 'lucide-react';
 import { useAuthStore } from '@/store/authStore';
 import { useNotificationStore } from '@/store/notificationStore';
 import { useSearchStore } from '@/store/searchStore';
 import { GlobalSearch } from '@/components/GlobalSearch';
+import { useHydrateStores } from '@/hooks/useHydrateStores';
+import { LoadingScreen } from '@/components/LoadingScreen';
 
 const sidebarItems = [
   { path: '/admin/dashboard', icon: LayoutDashboard, label: 'Dashboard' },
@@ -19,6 +21,7 @@ const sidebarItems = [
   { path: '/admin/leaves', icon: Calendar, label: 'Leave Requests' },
   { path: '/admin/incidents', icon: FileWarning, label: 'Incident Reports' },
   { path: '/admin/reports', icon: BarChart3, label: 'Reports' },
+  { path: '/admin/audit-log', icon: ScrollText, label: 'Audit Log' },
   { path: '/admin/notifications', icon: BellRing, label: 'Notifications' },
   { path: '/admin/settings', icon: Settings, label: 'Settings' },
 ];
@@ -27,6 +30,7 @@ export function AdminLayout() {
   const location = useLocation();
   const navigate = useNavigate();
   const { user, logout } = useAuthStore();
+  const hydrated = useHydrateStores();
   const unreadCount = useNotificationStore((s) => s.getUnreadCount());
   const openSearch = useSearchStore((s) => s.open);
 
@@ -36,6 +40,10 @@ export function AdminLayout() {
     const item = sidebarItems.find((i) => location.pathname.startsWith(i.path));
     return item?.label || 'Dashboard';
   };
+
+  // Hold until the stores have loaded — see useHydrateStores. Placed after every
+  // hook above so the hook order stays stable across renders.
+  if (!hydrated) return <LoadingScreen message="Loading dashboard..." />;
 
   return (
     <div className="min-h-screen bg-gray-50 flex">

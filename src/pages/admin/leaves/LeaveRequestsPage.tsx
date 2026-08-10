@@ -1,46 +1,127 @@
 import { useState } from 'react';
+import { useNavigate } from 'react-router-dom';
+import { Eye, CheckCircle, XCircle } from 'lucide-react';
 import { useLeaveStore } from '@/store/leaveStore';
-import { useAuditStore } from '@/store/auditStore';
-import { CheckCircle, XCircle, Eye, Download } from 'lucide-react';
-
-const statusBadge: Record<string, string> = { pending: 'bg-amber-50 text-amber-600', approved: 'bg-green-50 text-green-600', rejected: 'bg-red-50 text-red-500' };
+import { leaveTypeLabels, leaveStatusStyles } from './leaveDisplay';
 
 export default function LeaveRequestsPage() {
-  const { leaves, approveLeave, rejectLeave } = useLeaveStore();
-  const auditLog = useAuditStore((s) => s.log);
-  const [statusFilter, setStatusFilter] = useState('');
-  const [modal, setModal] = useState<{ id: string; action: 'approve' | 'reject' } | null>(null);
-  const [remarks, setRemarks] = useState('');
-  const filtered = leaves.filter((l) => !statusFilter || l.status === statusFilter);
+  const navigate = useNavigate();
+  const leaves = useLeaveStore((s) => s.leaves);
+  const approveLeave = useLeaveStore((s) => s.approveLeave);
+  const rejectLeave = useLeaveStore((s) => s.rejectLeave);
 
-  const handleAction = () => {
-    if (!modal) return;
-    if (modal.action === 'approve') { approveLeave(modal.id, remarks); auditLog('leave-approved', 'Admin', modal.id, 'leave', `Approved leave. Remarks: ${remarks}`); }
-    else { rejectLeave(modal.id, remarks); auditLog('leave-rejected', 'Admin', modal.id, 'leave', `Rejected leave. Remarks: ${remarks}`); }
-    setModal(null); setRemarks('');
+  const [statusFilter, setStatusFilter] = useState('');
+  const [dateFrom, setDateFrom] = useState('');
+  const [dateTo, setDateTo] = useState('');
+  const [actionError, setActionError] = useState('');
+  const [busyId, setBusyId] = useState<string | null>(null);
+
+  const filtered = leaves.filter((r) => {
+    if (statusFilter && r.status !== statusFilter) return false;
+    if (dateFrom && r.leaveDate < dateFrom) return false;
+    if (dateTo && r.leaveDate > dateTo) return false;
+    return true;
+  });
+
+  // Inline approve/reject from the table, as in the original screen. Remarks
+  // are left blank here; the detail screen is where they get written.
+  const decide = async (id: string, decision: 'approved' | 'rejected') => {
+    setActionError('');
+    setBusyId(id);
+    const result = decision === 'approved'
+      ? await approveLeave(id, '')
+      : await rejectLeave(id, '');
+    setBusyId(null);
+    if (!result.success) setActionError(result.error || 'Could not update the request');
   };
 
   return (
     <div>
-      <div className="flex items-center justify-between mb-6"><p className="text-sm text-gray-500">{leaves.filter((l) => l.status === 'pending').length} pending requests</p></div>
-      <div className="bg-white rounded-xl border border-gray-200 shadow-sm overflow-hidden">
-        <div className="p-4 border-b border-gray-100"><select value={statusFilter} onChange={(e) => setStatusFilter(e.target.value)} className="px-3 py-2 border border-gray-200 rounded-lg text-sm bg-white"><option value="">All Status</option>{['pending', 'approved', 'rejected'].map((s) => <option key={s}>{s}</option>)}</select></div>
-        <div className="overflow-x-auto"><table className="w-full"><thead><tr className="bg-gray-50 text-xs text-gray-500 uppercase border-b border-gray-100">{['Employee', 'Site', 'Date', 'Type', 'Reason', 'Status', 'Actions'].map((h) => <th key={h} className="px-4 py-3 text-left font-medium">{h}</th>)}</tr></thead>
-          <tbody className="divide-y divide-gray-100">{filtered.map((l) => (
-            <tr key={l.id} className="text-sm hover:bg-gray-50"><td className="px-4 py-3 font-medium text-gray-900">{l.employeeName}</td><td className="px-4 py-3 text-gray-600">{l.siteName}</td><td className="px-4 py-3 text-gray-600">{l.leaveDate}</td><td className="px-4 py-3 capitalize text-gray-600">{l.leaveType}</td><td className="px-4 py-3 text-gray-600 max-w-[200px] truncate">{l.reason}</td><td className="px-4 py-3"><span className={`px-2 py-0.5 text-[10px] font-semibold rounded capitalize ${statusBadge[l.status]}`}>{l.status}</span></td>
-              <td className="px-4 py-3"><div className="flex items-center gap-1">{l.status === 'pending' && (<><button onClick={() => setModal({ id: l.id, action: 'approve' })} className="p-1.5 rounded-lg hover:bg-green-50 text-gray-500 hover:text-green-600" title="Approve"><CheckCircle className="w-4 h-4" /></button><button onClick={() => setModal({ id: l.id, action: 'reject' })} className="p-1.5 rounded-lg hover:bg-red-50 text-gray-500 hover:text-red-600" title="Reject"><XCircle className="w-4 h-4" /></button></>)}</div></td></tr>
-          ))}</tbody></table></div>
+      <div className="flex items-center justify-between mb-6">
+        <p className="text-sm text-gray-500">
+          {leaves.length} total requests · {leaves.filter((l) => l.status === 'pending').length} pending
+        </p>
       </div>
 
-      {modal && (
-        <div className="fixed inset-0 bg-black/50 z-50 flex items-center justify-center px-4">
-          <div className="bg-white rounded-2xl shadow-xl max-w-md w-full p-6">
-            <h3 className="text-lg font-semibold text-gray-900 mb-4">{modal.action === 'approve' ? 'Approve' : 'Reject'} Leave Request</h3>
-            <textarea value={remarks} onChange={(e) => setRemarks(e.target.value)} rows={3} placeholder="Add remarks (optional)" className="w-full px-4 py-2.5 border border-gray-200 rounded-lg text-sm resize-none mb-4" />
-            <div className="flex justify-end gap-3"><button onClick={() => { setModal(null); setRemarks(''); }} className="px-4 py-2 border border-gray-200 rounded-lg text-sm text-gray-700">Cancel</button><button onClick={handleAction} className={`px-4 py-2 rounded-lg text-sm font-medium text-white ${modal.action === 'approve' ? 'bg-green-600 hover:bg-green-700' : 'bg-red-600 hover:bg-red-700'}`}>{modal.action === 'approve' ? 'Approve' : 'Reject'}</button></div>
+      {actionError && (
+        <div className="mb-4 rounded-lg border border-red-200 bg-red-50 px-4 py-2.5 text-sm text-red-700">{actionError}</div>
+      )}
+
+      <div className="bg-white rounded-xl border border-gray-200 shadow-sm overflow-hidden">
+        <div className="p-4 border-b border-gray-100 flex flex-wrap items-center gap-3">
+          <select
+            value={statusFilter}
+            onChange={(e) => setStatusFilter(e.target.value)}
+            className="px-3 py-2 border border-gray-200 rounded-lg text-sm bg-white"
+          >
+            <option value="">All Requests</option>
+            <option value="pending">Pending</option>
+            <option value="approved">Approved</option>
+            <option value="rejected">Rejected</option>
+          </select>
+          <div className="flex items-center gap-2 text-sm text-gray-500">
+            <span>From</span>
+            <input type="date" value={dateFrom} onChange={(e) => setDateFrom(e.target.value)}
+              className="px-3 py-2 border border-gray-200 rounded-lg text-sm" />
+            <span>To</span>
+            <input type="date" value={dateTo} onChange={(e) => setDateTo(e.target.value)}
+              className="px-3 py-2 border border-gray-200 rounded-lg text-sm" />
           </div>
         </div>
-      )}
+
+        <div className="overflow-x-auto">
+          <table className="w-full">
+            <thead>
+              <tr className="bg-gray-50 text-xs text-gray-500 uppercase border-b border-gray-100">
+                {['Employee', 'ID', 'Site', 'Leave Date', 'Type', 'Reason', 'Status', 'Remarks', 'Actions'].map((h) => (
+                  <th key={h} className="px-4 py-3 text-left font-medium">{h}</th>
+                ))}
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-gray-100">
+              {filtered.map((r) => (
+                <tr key={r.id} className="text-sm hover:bg-gray-50">
+                  <td className="px-4 py-3 font-medium text-gray-900">{r.employeeName}</td>
+                  <td className="px-4 py-3 font-mono text-xs text-gray-500">{r.employeeCode ?? '-'}</td>
+                  <td className="px-4 py-3 text-gray-600">{r.siteName ?? '-'}</td>
+                  <td className="px-4 py-3 text-gray-600">{r.leaveDate}</td>
+                  <td className="px-4 py-3 text-gray-600">{leaveTypeLabels[r.leaveType] ?? r.leaveType}</td>
+                  <td className="px-4 py-3 text-gray-600 max-w-xs truncate">{r.reason}</td>
+                  <td className="px-4 py-3">
+                    <span className={`px-2.5 py-1 text-[11px] font-semibold rounded-full border capitalize ${leaveStatusStyles[r.status]}`}>
+                      {r.status}
+                    </span>
+                  </td>
+                  <td className="px-4 py-3 text-xs text-gray-500">{r.adminRemarks || '-'}</td>
+                  <td className="px-4 py-3">
+                    <div className="flex items-center gap-1">
+                      <button onClick={() => navigate(`/admin/leaves/${r.id}`)} title="View"
+                        className="p-1.5 rounded-lg hover:bg-blue-50 text-gray-500 hover:text-blue-600">
+                        <Eye className="w-4 h-4" />
+                      </button>
+                      {r.status === 'pending' && (
+                        <>
+                          <button onClick={() => decide(r.id, 'approved')} disabled={busyId === r.id} title="Approve"
+                            className="p-1.5 rounded-lg hover:bg-green-50 text-gray-500 hover:text-green-600 disabled:opacity-40">
+                            <CheckCircle className="w-4 h-4" />
+                          </button>
+                          <button onClick={() => decide(r.id, 'rejected')} disabled={busyId === r.id} title="Reject"
+                            className="p-1.5 rounded-lg hover:bg-red-50 text-gray-500 hover:text-red-600 disabled:opacity-40">
+                            <XCircle className="w-4 h-4" />
+                          </button>
+                        </>
+                      )}
+                    </div>
+                  </td>
+                </tr>
+              ))}
+              {filtered.length === 0 && (
+                <tr><td colSpan={9} className="px-4 py-10 text-center text-sm text-gray-400">No leave requests match your filters</td></tr>
+              )}
+            </tbody>
+          </table>
+        </div>
+      </div>
     </div>
   );
 }

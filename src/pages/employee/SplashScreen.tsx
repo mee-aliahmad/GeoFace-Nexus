@@ -9,7 +9,12 @@ export default function SplashScreen() {
 
   useEffect(() => {
     const timer = setTimeout(() => {
-      if (isAuthenticated && role === 'employee') {
+      // Route by role. Previously anyone who was not an authenticated employee
+      // fell through to the employee login, which stranded signed-in admins on
+      // the wrong side of the app.
+      if (isAuthenticated && role === 'admin') {
+        navigate('/admin/dashboard', { replace: true });
+      } else if (isAuthenticated && role === 'employee') {
         navigate('/dashboard', { replace: true });
       } else {
         navigate('/login', { replace: true });

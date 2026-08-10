@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { useNavigate } from 'react-router-dom';
+import { Navigate, useNavigate } from 'react-router-dom';
 import { useForm } from 'react-hook-form';
 import { zodResolver } from '@hookform/resolvers/zod';
 import { adminLoginSchema, type AdminLoginFormData } from '@/lib/validations/loginSchema';
@@ -12,11 +12,16 @@ export default function AdminLoginPage() {
   const [showPassword, setShowPassword] = useState(false);
   const [serverError, setServerError] = useState('');
   const { register, handleSubmit, formState: { errors, isSubmitting } } = useForm<AdminLoginFormData>({ resolver: zodResolver(adminLoginSchema) });
-  if (isAuthenticated && role === 'admin') { navigate('/admin/dashboard', { replace: true }); return null; }
+  // Only skip the form when an ADMIN is already signed in. A signed-in
+  // employee must still see it: this is a different account, not a wrong-role
+  // access attempt, and redirecting them made the admin login unreachable
+  // without clearing storage. <Navigate> rather than a mid-render navigate(),
+  // which React does not guarantee will run.
+  if (isAuthenticated && role === 'admin') return <Navigate to="/admin/dashboard" replace />;
 
-  const onSubmit = (data: AdminLoginFormData) => {
+  const onSubmit = async (data: AdminLoginFormData) => {
     setServerError('');
-    const result = login({ email: data.email, password: data.password });
+    const result = await login({ email: data.email, password: data.password });
     if (result.success) navigate('/admin/dashboard', { replace: true });
     else setServerError(result.error || 'Invalid credentials');
   };

@@ -4,16 +4,18 @@ import { useShiftStore } from '@/store/shiftStore';
 import { useAuthStore } from '@/store/authStore';
 import { useAttendanceStore } from '@/store/attendanceStore';
 import { useAlertStore } from '@/store/alertStore';
-import { employees } from '@/data/employees';
+import { useEmployeeStore } from '@/store/employeeStore';
 
 export default function ShiftDetailPage() {
+  const employees = useEmployeeStore((s) => s.employees);
   const { id } = useParams();
   const navigate = useNavigate();
   const { user } = useAuthStore();
   const employeeId = user?.id || 'EMP001';
   const shifts = useShiftStore((s) => s.getEmployeeShifts)(employeeId);
   const shift = shifts.find((s) => s.id === id);
-  const emp = employees.find((e) => e.id === employeeId) || employees[0];
+  // Falls back to the signed-in user; the roster can be empty.
+  const emp = employees.find((e) => e.id === employeeId) ?? { name: user?.name ?? '' };
   const record = useAttendanceStore((s) => s.getEmployeeRecords)(employeeId).find((r) => r.shiftId === id);
   const alerts = useAlertStore((s) => s.getEmployeeAlerts)(employeeId);
   const shiftAlerts = alerts.filter((a) => a.shiftId === id);
@@ -85,7 +87,7 @@ export default function ShiftDetailPage() {
         </div>
 
         {/* Attendance Status */}
-        <div className="bg-card rounded-2xl border border-secondary/20 shadow-sm p-5 bg-secondary/5">
+        <div className="rounded-2xl border border-secondary/20 shadow-sm p-5 bg-secondary/5">
           <h4 className="font-semibold text-foreground mb-3">Attendance Status</h4>
           <div className="space-y-3">
             <div className="flex items-center justify-between">

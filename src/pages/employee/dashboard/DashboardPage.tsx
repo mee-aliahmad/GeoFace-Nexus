@@ -1,33 +1,74 @@
 import { useNavigate } from 'react-router-dom';
-import { MapPin, Clock, AlertCircle, FileText, CalendarDays, CheckCircle, XCircle } from 'lucide-react';
+import { MapPin, Clock, AlertCircle, FileText, CalendarDays, CheckCircle, XCircle, AlertTriangle } from 'lucide-react';
 import { useAuthStore } from '@/store/authStore';
 import { useShiftStore } from '@/store/shiftStore';
 import { useAttendanceStore } from '@/store/attendanceStore';
 import { useAlertStore } from '@/store/alertStore';
-import { employees } from '@/data/employees';
+import { useEmployeeStore } from '@/store/employeeStore';
+import { useSiteStore } from '@/store/siteStore';
+import { useGeolocation } from '@/hooks/useGeolocation';
+import { checkGeofence } from '@/lib/geo';
+import { GeofenceMap } from '@/components/GeofenceMap';
+import { minutesUntilShiftEnd } from '@/lib/shiftTime';
 
 export default function DashboardPage() {
+  const employees = useEmployeeStore((s) => s.employees);
   const navigate = useNavigate();
   const { user } = useAuthStore();
   const employeeId = user?.id || 'EMP001';
-  const emp = employees.find((e) => e.id === employeeId) || employees[0];
+  // Falls back to the signed-in user: the roster can be empty on a fresh
+  // database, and `employees[0]` would then be undefined.
+  const emp = employees.find((e) => e.id === employeeId)
+    ?? { name: user?.name ?? '', designation: user?.designation ?? '' };
   const getActiveShift = useShiftStore((s) => s.getActiveShift);
+  const shifts = useShiftStore((s) => s.shifts);
   const isCheckedIn = useAttendanceStore((s) => s.isCheckedIn);
+  const todayRecord = useAttendanceStore((s) => s.getTodayRecord)(employeeId);
   const alerts = useAlertStore((s) => s.getEmployeeAlerts)(employeeId);
 
   const activeShift = getActiveShift(employeeId);
   const checkedIn = isCheckedIn(employeeId);
   const completedAlerts = alerts.filter((a) => a.status === 'verified').length;
-  const totalAlerts = alerts.length || 6;
-  const isInsideGeofence = true;
+  // Was `alerts.length || 6`, which reported six pending alerts when the
+  // employee had none at all.
+  const totalAlerts = alerts.length;
+
+  // Real site + live GPS, replacing a hardcoded `isInsideGeofence = true`.
+  const site = useSiteStore((s) => (activeShift ? s.getById(activeShift.siteId) : undefined));
+  const { position, error: locationError } = useGeolocation(true);
+  const fence = site && position
+    ? checkGeofence(site.latitude, site.longitude, site.radius, position.latitude, position.longitude)
+    : null;
+  // Advisory only — the server re-checks on /check-in (doc §3.1).
+  const isInsideGeofence = fence?.inside ?? false;
+  const minutesLeft = activeShift ? minutesUntilShiftEnd(activeShift.date, activeShift.endTime) : null;
 
   const hour = new Date().getHours();
   const greeting = hour < 12 ? 'Good Morning' : hour < 17 ? 'Good Afternoon' : 'Good Evening';
   const dateStr = new Date().toLocaleDateString('en-US', { weekday: 'long', year: 'numeric', month: 'long', day: 'numeric' });
 
+  // No placeholder shift. This previously fell back to hardcoded prototype
+  // data ("Central Plaza", checkedIn: true), so an employee whose only shift
+  // was upcoming saw someone else's shift and a check-in that never happened.
   const currentShift = activeShift
-    ? { site: activeShift.siteName, time: `${activeShift.startTime} - ${activeShift.endTime}`, status: 'active', location: isInsideGeofence ? 'inside' : 'outside', checkedIn }
-    : { site: 'Central Plaza Shopping Mall', time: '08:00 AM - 08:00 PM', status: 'active', location: 'inside', checkedIn: true };
+    ? {
+        site: activeShift.siteName,
+        time: `${activeShift.startTime} - ${activeShift.endTime}`,
+        status: activeShift.status,
+        location: isInsideGeofence ? 'inside' : 'outside',
+        checkedIn,
+      }
+    : null;
+
+  // The next shift that has not started yet, so the card can say something
+  // useful instead of going blank.
+  const nextShift = !activeShift
+    ? [...shifts]
+        .filter((s) => s.employeeId === employeeId && s.status === 'upcoming')
+        .sort((a, b) => `${a.date}${a.startTime}`.localeCompare(`${b.date}${b.startTime}`))[0]
+    : undefined;
+
+  const checkInTime = todayRecord?.checkInTime ?? null;
 
   return (
     <div className="h-screen w-full bg-background overflow-y-auto pb-24">
@@ -42,90 +83,200 @@ export default function DashboardPage() {
 
       <div className="px-6 space-y-4 -mt-4">
         {/* Current Shift Card */}
-        <div className="bg-card rounded-2xl border-2 border-primary/20 shadow-sm p-5">
-          <div className="flex items-start justify-between mb-3">
-            <div className="flex-1">
-              <div className="flex items-center gap-2 mb-1">
-                <h3 className="font-bold text-foreground">Current Shift</h3>
-                <span className="px-2 py-0.5 text-[10px] font-semibold rounded-full bg-secondary/10 text-secondary capitalize">{currentShift.status}</span>
+        {currentShift ? (
+          <div className="bg-card rounded-2xl border-2 border-primary/20 shadow-sm p-5">
+            <div className="flex items-start justify-between mb-3">
+              <div className="flex-1">
+                <div className="flex items-center gap-2 mb-1">
+                  <h3 className="font-bold text-foreground">Current Shift</h3>
+                  <span className="px-2 py-0.5 text-[10px] font-semibold rounded-full bg-secondary/10 text-secondary capitalize">{currentShift.status}</span>
+                </div>
+                <p className="text-sm text-muted-foreground">{currentShift.site}</p>
               </div>
-              <p className="text-sm text-muted-foreground">{currentShift.site}</p>
             </div>
-          </div>
 
-          <div className="space-y-2 mb-4">
-            <div className="flex items-center gap-2 text-sm">
-              <Clock className="w-4 h-4 text-muted-foreground" />
-              <span className="text-foreground">{currentShift.time}</span>
-            </div>
-            <div className="flex items-center gap-2">
-              {currentShift.location === 'inside' ? (
-                <>
-                  <CheckCircle className="w-4 h-4 text-secondary" />
-                  <span className="text-sm text-secondary font-semibold">Inside Geofence</span>
-                </>
-              ) : (
-                <>
-                  <XCircle className="w-4 h-4 text-danger" />
-                  <span className="text-sm text-danger font-semibold">Outside Assigned Site</span>
-                </>
-              )}
-            </div>
-          </div>
-
-          {currentShift.checkedIn ? (
-            <div className="bg-secondary/10 border border-secondary/20 rounded-lg p-3 mb-3">
+            <div className="space-y-2 mb-4">
+              <div className="flex items-center gap-2 text-sm">
+                <Clock className="w-4 h-4 text-muted-foreground" />
+                <span className="text-foreground">{currentShift.time}</span>
+              </div>
               <div className="flex items-center gap-2">
-                <CheckCircle className="w-5 h-5 text-secondary" />
-                <div>
-                  <p className="text-sm font-semibold text-secondary">Checked In</p>
-                  <p className="text-xs text-secondary/80">Today at 08:02 AM</p>
+                {currentShift.location === 'inside' ? (
+                  <>
+                    <CheckCircle className="w-4 h-4 text-secondary" />
+                    <span className="text-sm text-secondary font-semibold">Inside Geofence</span>
+                  </>
+                ) : (
+                  <>
+                    <XCircle className="w-4 h-4 text-danger" />
+                    <span className="text-sm text-danger font-semibold">Outside Assigned Site</span>
+                  </>
+                )}
+              </div>
+            </div>
+
+            {currentShift.checkedIn ? (
+              <div className="bg-secondary/10 border border-secondary/20 rounded-lg p-3 mb-3">
+                <div className="flex items-center gap-2">
+                  <CheckCircle className="w-5 h-5 text-secondary" />
+                  <div>
+                    <p className="text-sm font-semibold text-secondary">Checked In</p>
+                    <p className="text-xs text-secondary/80">Today at {checkInTime ?? '--:--'}</p>
+                  </div>
                 </div>
               </div>
-            </div>
-          ) : null}
+            ) : null}
 
-          <button
-            onClick={() => navigate(currentShift.checkedIn ? '/dashboard' : '/check-in')}
-            disabled={currentShift.location !== 'inside'}
-            className={`w-full py-3 rounded-xl font-semibold transition-colors disabled:opacity-50 ${
-              currentShift.checkedIn
-                ? 'bg-danger text-danger-foreground hover:bg-danger/90'
-                : 'bg-primary text-primary-foreground hover:bg-primary/90'
-            }`}
+            <button
+              onClick={() => navigate(currentShift.checkedIn ? '/check-out' : '/check-in')}
+              disabled={currentShift.location !== 'inside'}
+              className={`w-full py-3 rounded-xl font-semibold transition-colors disabled:opacity-50 ${
+                currentShift.checkedIn
+                  ? 'bg-danger text-danger-foreground hover:bg-danger/90'
+                  : 'bg-primary text-primary-foreground hover:bg-primary/90'
+              }`}
+            >
+              {currentShift.checkedIn ? 'Mark Check-Out' : 'Mark Check-In'}
+            </button>
+
+            {currentShift.location !== 'inside' && !currentShift.checkedIn && (
+              <p className="text-xs text-center text-muted-foreground mt-2">
+                Move inside the assigned site to mark attendance
+              </p>
+            )}
+          </div>
+        ) : (
+          /* Honest empty state. A shift only becomes "active" from five minutes
+             before its start time, so an upcoming one is named here rather than
+             pretending it is already running. */
+          <div className="bg-card rounded-2xl border border-border shadow-sm p-5">
+            <h3 className="font-bold text-foreground mb-1">No Active Shift</h3>
+            {nextShift ? (
+              <>
+                <p className="text-sm text-muted-foreground mb-3">
+                  Your next shift has not started yet.
+                </p>
+                <div className="bg-muted/50 rounded-lg p-3 space-y-1">
+                  <p className="text-sm font-semibold text-foreground">{nextShift.siteName}</p>
+                  <div className="flex items-center gap-2 text-sm text-muted-foreground">
+                    <CalendarDays className="w-4 h-4" />
+                    <span>{nextShift.date}</span>
+                  </div>
+                  <div className="flex items-center gap-2 text-sm text-muted-foreground">
+                    <Clock className="w-4 h-4" />
+                    <span>{nextShift.startTime} - {nextShift.endTime}</span>
+                  </div>
+                </div>
+                <button
+                  onClick={() => navigate('/shifts')}
+                  className="w-full mt-4 py-3 border border-border rounded-xl font-semibold text-foreground hover:bg-muted/50 transition-colors"
+                >
+                  View My Shifts
+                </button>
+              </>
+            ) : (
+              <p className="text-sm text-muted-foreground">
+                You have no shifts scheduled. Check back later.
+              </p>
+            )}
+          </div>
+        )}
+
+        {/* Nudge to check out — otherwise a shift silently runs past its end
+            with the employee still marked on site. */}
+        {activeShift && checkedIn && minutesLeft !== null && minutesLeft <= 15 && (
+          <div
+            onClick={() => navigate('/check-out')}
+            className={`rounded-2xl border-2 p-4 cursor-pointer ${minutesLeft < 0 ? 'bg-danger/5 border-danger/20' : 'bg-warning/5 border-warning/20'}`}
           >
-            {currentShift.checkedIn ? 'Mark Check-Out' : 'Mark Check-In'}
-          </button>
+            <div className="flex items-start gap-3">
+              <AlertTriangle className={`w-5 h-5 mt-0.5 ${minutesLeft < 0 ? 'text-danger' : 'text-warning'}`} />
+              <div>
+                <h3 className={`font-bold text-sm ${minutesLeft < 0 ? 'text-danger' : 'text-warning'}`}>
+                  {minutesLeft < 0 ? 'Your shift has ended' : 'Your shift ends soon'}
+                </h3>
+                <p className="text-xs text-foreground mt-0.5">
+                  {minutesLeft < 0
+                    ? `Ended ${Math.abs(minutesLeft)} minutes ago — tap to check out.`
+                    : `${minutesLeft} minutes remaining — tap to check out.`}
+                </p>
+              </div>
+            </div>
+          </div>
+        )}
 
-          {currentShift.location !== 'inside' && !currentShift.checkedIn && (
-            <p className="text-xs text-center text-muted-foreground mt-2">
-              Move inside the assigned site to mark attendance
+        {/* Only once checked in. Session alerts fire during a shift to confirm
+            the employee is still on site, so before check-in there is nothing
+            to respond to and the card was just noise. */}
+        {checkedIn && totalAlerts > 0 && (
+          <div className="bg-card rounded-2xl border border-border shadow-sm p-5 cursor-pointer" onClick={() => navigate('/alerts')}>
+            <div className="flex items-center justify-between mb-3">
+              <h3 className="font-bold text-foreground">Today's Session Alerts</h3>
+              <span className="px-2 py-0.5 text-[10px] font-semibold rounded-full bg-warning/10 text-warning">{completedAlerts} of {totalAlerts}</span>
+            </div>
+            <div className="bg-muted/50 rounded-lg p-3">
+              <p className="text-sm text-muted-foreground">{completedAlerts} completed • {totalAlerts - completedAlerts} pending</p>
+              <div className="flex gap-1 mt-2">
+                {Array.from({ length: totalAlerts }).map((_, i) => (
+                  <div key={i} className={`h-1.5 flex-1 rounded-full ${i < completedAlerts ? 'bg-secondary' : 'bg-muted'}`} />
+                ))}
+              </div>
+            </div>
+          </div>
+        )}
+
+        {/* With a shift, this shows the site geofence and where you are inside
+            it. Without one there is no fence to draw, so it falls back to the
+            live position rather than an empty grey box. */}
+        <div className="rounded-2xl border border-border shadow-sm p-5 bg-card">
+          <div className="flex items-center justify-between mb-3">
+            <h3 className="font-bold text-foreground text-sm">
+              {site ? 'Site Location' : 'Your Location'}
+            </h3>
+            {site && fence ? (
+              <span className={`text-[11px] font-semibold ${isInsideGeofence ? 'text-secondary' : 'text-danger'}`}>
+                {isInsideGeofence ? 'Inside site' : `${Math.round(fence.distanceM)}m away`}
+              </span>
+            ) : position ? (
+              <span className="text-[11px] text-muted-foreground">
+                ±{Math.round(position.accuracy)}m accuracy
+              </span>
+            ) : null}
+          </div>
+
+          {site ? (
+            <GeofenceMap
+              latitude={site.latitude}
+              longitude={site.longitude}
+              radius={site.radius}
+              device={position}
+              inside={isInsideGeofence}
+              label={site.name}
+              className="w-full h-44"
+            />
+          ) : position ? (
+            <GeofenceMap
+              latitude={position.latitude}
+              longitude={position.longitude}
+              device={position}
+              showSite={false}
+              label="You are here"
+              className="w-full h-44"
+            />
+          ) : (
+            <div className="aspect-video bg-muted rounded-lg flex flex-col items-center justify-center gap-2">
+              <MapPin className="w-8 h-8 text-muted-foreground" />
+              <p className="text-xs text-muted-foreground">
+                {locationError ?? 'Getting your location...'}
+              </p>
+            </div>
+          )}
+
+          {!site && (
+            <p className="mt-3 text-[11px] text-muted-foreground">
+              No shift is active, so no geofence is shown. This is your current position.
             </p>
           )}
-        </div>
-
-        {/* Session Alerts */}
-        <div className="bg-card rounded-2xl border border-border shadow-sm p-5" onClick={() => navigate('/alerts')}>
-          <div className="flex items-center justify-between mb-3">
-            <h3 className="font-bold text-foreground">Today's Session Alerts</h3>
-            <span className="px-2 py-0.5 text-[10px] font-semibold rounded-full bg-warning/10 text-warning">{completedAlerts} of {totalAlerts}</span>
-          </div>
-          <div className="bg-muted/50 rounded-lg p-3">
-            <p className="text-sm text-muted-foreground">{completedAlerts} completed • {totalAlerts - completedAlerts} pending</p>
-            <div className="flex gap-1 mt-2">
-              {Array.from({ length: totalAlerts }).map((_, i) => (
-                <div key={i} className={`h-1.5 flex-1 rounded-full ${i < completedAlerts ? 'bg-secondary' : 'bg-muted'}`} />
-              ))}
-            </div>
-          </div>
-        </div>
-
-        {/* Map Preview */}
-        <div className="bg-card rounded-2xl border border-border shadow-sm p-5 bg-muted/30">
-          <div className="aspect-video bg-muted rounded-lg flex items-center justify-center mb-2">
-            <MapPin className="w-8 h-8 text-muted-foreground" />
-          </div>
-          <p className="text-sm text-muted-foreground text-center">Site Location Preview</p>
         </div>
 
         {/* Quick Actions Grid */}

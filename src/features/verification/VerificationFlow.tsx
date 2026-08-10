@@ -1,10 +1,12 @@
 import { useState, useEffect, useCallback } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { CheckCircle, XCircle, MapPin, Camera, RefreshCw, Navigation, Loader2, Eye } from 'lucide-react';
-import { useVerificationStore } from './store';
+import { useVerificationStore, type AlertVerdict } from './store';
 import { getProcessingMessage, getSuccessMessage } from './utils';
 import type { VerificationType } from './types';
 import { VERIFICATION_TIMEOUT_MS } from '@/constants';
+import { useCamera } from '@/hooks/useCamera';
+import { useGeolocation } from '@/hooks/useGeolocation';
 
 interface VerificationFlowProps {
   type: VerificationType;
@@ -12,14 +14,21 @@ interface VerificationFlowProps {
   shiftId: string;
   siteId: string;
   siteName: string;
+  /** Required when type is 'session-alert' — the alert being answered. */
+  alertId?: string;
   onComplete: (success: boolean) => void;
   onBack: () => void;
 }
 
 type FlowPhase = 'geofence' | 'face-scan' | 'processing' | 'done';
 
-export function VerificationFlow({ type, employeeId, shiftId, siteId, siteName, onComplete, onBack }: VerificationFlowProps) {
-  const { currentSession, startVerification, advanceStep, completeVerification } = useVerificationStore();
+export function VerificationFlow({ type, employeeId, shiftId, siteId, siteName, alertId, onComplete, onBack }: VerificationFlowProps) {
+  const { currentSession, startVerification, advanceStep, completeVerification, submitToServer, submitAlertResponse } =
+    useVerificationStore();
+  const { videoRef, ready: cameraReady, error: cameraError, capture } = useCamera(true);
+  const { position } = useGeolocation(true);
+  const [submitError, setSubmitError] = useState<string | null>(null);
+  const markType = type === 'check-out' ? 'check-out' : 'check-in';
   const [phase, setPhase] = useState<FlowPhase>('geofence');
   const [scanStep, setScanStep] = useState<'ready' | 'scanning' | 'processing'>('ready');
   const [scanInstruction, setScanInstruction] = useState('Position your face inside the frame');
@@ -53,15 +62,83 @@ export function VerificationFlow({ type, employeeId, shiftId, siteId, siteName, 
         clearInterval(interval);
         advanceStep('liveness');
         setScanStep('processing');
-        setTimeout(() => {
-          advanceStep('face');
-          completeVerification(true);
-          setPhase('done');
-        }, VERIFICATION_TIMEOUT_MS);
+        // Hand off to the server. Everything above is on-device and advisory;
+        // this is the call that actually records attendance (doc §3.1).
+        void submit();
       }
     }, VERIFICATION_TIMEOUT_MS);
     return () => clearInterval(interval);
   }, [phase, scanStep]);
+
+  /** Capture a frame, post it, and let the SERVER decide the outcome. */
+  const submit = async () => {
+    setSubmitError(null);
+    const frame = await capture();
+    if (!frame) {
+      setSubmitError('Could not capture a frame from the camera.');
+      completeVerification(false, 'Camera capture failed');
+      setPhase('done');
+      return;
+    }
+    if (!position) {
+      setSubmitError('Waiting for a GPS fix. Check location permission.');
+      completeVerification(false, 'No GPS fix');
+      setPhase('done');
+      return;
+    }
+
+    const shared = {
+      frame,
+      latitude: position.latitude,
+      longitude: position.longitude,
+      accuracy: position.accuracy,
+      // A hint only — the server re-runs its own anti-spoof on the frame.
+      livenessPassed: true,
+    };
+
+    // An alert response goes to the alert, not to attendance. Routing it
+    // through /check-in would file a second check-in mark for the day.
+    if (type === 'session-alert' && alertId) {
+      const outcome = await submitAlertResponse({ alertId, ...shared });
+      if (!outcome.success || !outcome.data) {
+        setSubmitError(outcome.error ?? 'Verification failed');
+        completeVerification(false, outcome.error);
+        setPhase('done');
+        return;
+      }
+      const ok = outcome.data.status === 'verified';
+      if (ok) advanceStep('face');
+      const why = !ok ? failureReason(outcome.data) : undefined;
+      completeVerification(ok, why);
+      if (!ok) setSubmitError(why ?? 'Verification failed');
+      setPhase('done');
+      return;
+    }
+
+    const outcome = await submitToServer({ ...shared, siteId, shiftId, markType });
+
+    if (!outcome.success || !outcome.data) {
+      setSubmitError(outcome.error ?? 'Verification failed');
+      completeVerification(false, outcome.error);
+      setPhase('done');
+      return;
+    }
+
+    const verified = outcome.data.status === 'verified';
+    if (verified) advanceStep('face');
+    completeVerification(verified, outcome.data.reason ?? undefined);
+    if (!verified) setSubmitError(outcome.data.reason ?? outcome.data.status);
+    setPhase('done');
+  };
+
+  /** Name the check that actually failed, rather than "verification failed". */
+  const failureReason = (verdict: AlertVerdict): string => {
+    if (verdict.status === 'missed') return 'You responded after the deadline';
+    if (verdict.locationVerified === false) return 'You are outside the site geofence';
+    if (verdict.livenessVerified === false) return 'Liveness check failed';
+    if (verdict.faceVerified === false) return 'Face did not match your enrolled profile';
+    return 'Verification failed';
+  };
 
   // GEOFENCE SCREEN
   if (phase === 'geofence') {
@@ -79,7 +156,7 @@ export function VerificationFlow({ type, employeeId, shiftId, siteId, siteName, 
               <p className="text-sm text-muted-foreground">Map View</p>
             </div>
           </div>
-          <div className={`bg-card rounded-xl shadow-sm border-2 p-4 ${isInside ? 'border-secondary bg-secondary/5' : 'border-danger bg-danger/5'}`}>
+          <div className={`rounded-xl shadow-sm border-2 p-4 ${isInside ? 'border-secondary bg-secondary/5' : 'border-danger bg-danger/5'}`}>
             <div className="flex items-start gap-3">
               <div className={`p-2 rounded-lg ${isInside ? 'bg-secondary/10' : 'bg-danger/10'}`}>
                 <Navigation className={`w-6 h-6 ${isInside ? 'text-secondary' : 'text-danger'}`} />
@@ -130,10 +207,21 @@ export function VerificationFlow({ type, employeeId, shiftId, siteId, siteName, 
         <div className="flex-1 flex flex-col items-center justify-center px-6 pb-24">
           <div className="w-full max-w-sm space-y-6">
             <div className="relative aspect-square bg-gradient-to-br from-primary/10 to-primary/5 rounded-3xl border-4 border-primary/20 flex items-center justify-center overflow-hidden">
-              {scanStep === 'ready' && (
+              {/* Live preview. muted+playsInline are required for autoplay
+                  on iOS Safari, which the PWA path depends on. */}
+              <video
+                ref={videoRef}
+                autoPlay
+                muted
+                playsInline
+                className={`absolute inset-0 h-full w-full object-cover ${cameraReady ? '' : 'opacity-0'}`}
+              />
+              {!cameraReady && (
                 <div className="text-center">
                   <Camera className="w-20 h-20 text-primary mx-auto mb-4" />
-                  <p className="text-muted-foreground">Camera Preview</p>
+                  <p className="text-muted-foreground px-6 text-sm">
+                    {cameraError ?? 'Starting camera...'}
+                  </p>
                 </div>
               )}
               {(scanStep === 'scanning' || scanStep === 'processing') && (
@@ -165,8 +253,12 @@ export function VerificationFlow({ type, employeeId, shiftId, siteId, siteName, 
                 </ul>
               </div>
               {scanStep === 'ready' && (
-                <button onClick={() => setScanStep('scanning')} className="w-full inline-flex items-center justify-center gap-2 rounded-md text-sm font-medium h-10 px-6 bg-primary text-primary-foreground hover:bg-primary/90">
-                  Start Verification
+                <button
+                  onClick={() => setScanStep('scanning')}
+                  disabled={!cameraReady}
+                  className="w-full inline-flex items-center justify-center gap-2 rounded-md text-sm font-medium h-10 px-6 bg-primary text-primary-foreground hover:bg-primary/90 disabled:opacity-50"
+                >
+                  {cameraReady ? 'Start Verification' : 'Waiting for camera...'}
                 </button>
               )}
               {scanStep === 'processing' && (
@@ -224,7 +316,7 @@ export function VerificationFlow({ type, employeeId, shiftId, siteId, siteName, 
                 </div>
               </div>
             </div>
-            <div className="bg-card rounded-xl shadow-sm border border-border p-4 bg-muted/50">
+            <div className="rounded-xl shadow-sm border border-border p-4 bg-muted/50">
               <div className="space-y-2">
                 <div className="flex items-center justify-between text-sm">
                   <span className="text-muted-foreground">Time</span>
@@ -250,12 +342,12 @@ export function VerificationFlow({ type, employeeId, shiftId, siteId, siteName, 
               <h1 className="text-2xl font-bold text-foreground mb-2">Verification Failed</h1>
               <p className="text-muted-foreground">We couldn't verify your attendance</p>
             </div>
-            <div className="bg-card rounded-xl shadow-sm border-2 border-danger/20 bg-danger/5 p-4">
+            <div className="rounded-xl shadow-sm border-2 border-danger/20 bg-danger/5 p-4">
               <div className="flex items-start gap-3">
                 <XCircle className="w-5 h-5 text-danger mt-0.5" />
                 <div>
                   <h4 className="font-semibold text-danger mb-1">Reason for Failure</h4>
-                  <p className="text-sm text-foreground">{currentSession?.result?.failureReason || 'Face not matched with enrolled profile'}</p>
+                  <p className="text-sm text-foreground">{submitError || currentSession?.result?.failureReason || 'Face not matched with enrolled profile'}</p>
                 </div>
               </div>
             </div>

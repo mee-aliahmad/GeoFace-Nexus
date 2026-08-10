@@ -1,12 +1,28 @@
 import { useNavigate } from 'react-router-dom';
 import { User, Phone, Mail, CheckCircle, Calendar, FileText, AlertCircle, HelpCircle, LogOut } from 'lucide-react';
 import { useAuthStore } from '@/store/authStore';
-import { employees } from '@/data/employees';
+import { useEmployeeStore } from '@/store/employeeStore';
 
 export default function ProfilePage() {
+  const employees = useEmployeeStore((s) => s.employees);
   const navigate = useNavigate();
   const { user, logout } = useAuthStore();
-  const emp = employees.find((e) => e.id === user?.id) || employees[0];
+  // The roster can be empty on a fresh database, so `employees[0]` is not a
+  // safe fallback. Build a record from the signed-in user instead; every
+  // field below then renders blank rather than throwing.
+  const emp = employees.find((e) => e.id === user?.id) ?? {
+    id: user?.id ?? '',
+    employeeCode: '',
+    name: user?.name ?? '',
+    email: user?.email ?? '',
+    phone: '',
+    designation: user?.designation ?? '',
+    department: user?.department ?? '',
+    status: 'active' as const,
+    joinDate: '',
+    assignedSiteId: '',
+    faceEnrolled: false,
+  };
 
   const handleLogout = () => { logout(); navigate('/login', { replace: true }); };
 
@@ -34,7 +50,7 @@ export default function ProfilePage() {
           <div className="space-y-3 pt-3 border-t border-border">
             <div className="flex items-center justify-between">
               <span className="text-sm text-muted-foreground">Employee ID</span>
-              <span className="font-semibold text-foreground">{emp.id}</span>
+              <span className="font-semibold text-foreground">{emp.employeeCode}</span>
             </div>
             <div className="flex items-center justify-between">
               <span className="text-sm text-muted-foreground">Department</span>

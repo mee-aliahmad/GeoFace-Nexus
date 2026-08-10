@@ -29,7 +29,7 @@ export default function NotificationsPage() {
             <div
               key={notification.id}
               onClick={() => markRead(notification.id)}
-              className={`bg-card rounded-2xl border border-border shadow-sm p-5 cursor-pointer ${!notification.read ? 'border-primary/20 bg-primary/5' : ''}`}
+              className={`rounded-2xl border shadow-sm p-5 cursor-pointer ${!notification.read ? 'border-primary/20 bg-primary/5' : 'border-border bg-card'}`}
             >
               <div className="flex gap-3">
                 <div className={`${config.bg} p-2 rounded-lg h-fit`}>

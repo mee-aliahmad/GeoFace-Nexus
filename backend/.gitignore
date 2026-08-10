@@ -9,6 +9,10 @@
 venv/
 .venv/
 
+# Captured attendance evidence (STORAGE_BACKEND=local). Biometric images of
+# real people — these must never reach the repository.
+storage/
+
 # Python
 __pycache__/
 *.py[cod]
