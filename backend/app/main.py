@@ -1,7 +1,18 @@
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
-from app.api.routes import health
+from app.api.routes import (
+    admin,
+    attendance,
+    auth,
+    employees,
+    health,
+    operations,
+    reports,
+    shifts,
+    sites,
+    verification,
+)
 from app.core.config import get_settings
 
 settings = get_settings()
@@ -18,6 +29,19 @@ app.add_middleware(
 )
 
 app.include_router(health.router)
+app.include_router(auth.router)
+app.include_router(employees.router)
+app.include_router(sites.router)
+app.include_router(shifts.router)
+app.include_router(attendance.router)
+app.include_router(operations.alerts_router)
+app.include_router(operations.leave_router)
+app.include_router(operations.incidents_router)
+app.include_router(operations.notifications_router)
+app.include_router(operations.audit_router)
+app.include_router(admin.router)
+app.include_router(reports.router)
+app.include_router(verification.router)
 
 
 @app.get("/", include_in_schema=False)
