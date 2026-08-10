@@ -23,9 +23,9 @@ export default function LeavePage() {
   const [success, setSuccess] = useState(false);
   const { register, handleSubmit, formState: { errors }, reset } = useForm<LeaveFormData>({ resolver: zodResolver(leaveSchema) });
 
-  const onSubmit = (data: LeaveFormData) => {
+  const onSubmit = async (data: LeaveFormData) => {
     const shift = shifts.find((s) => s.id === data.shiftId);
-    const result = submitLeave({ employeeId, employeeName: user?.name || '', siteName: shift?.siteName || '', leaveDate: data.leaveDate, leaveType: data.leaveType, reason: data.reason, shiftId: data.shiftId });
+    const result = await submitLeave({ employeeId, employeeName: user?.name || '', siteName: shift?.siteName || '', leaveDate: data.leaveDate, leaveType: data.leaveType, reason: data.reason, shiftId: data.shiftId });
     if (result.success) { setSuccess(true); reset(); setTimeout(() => setSuccess(false), 3000); }
   };
 
@@ -91,7 +91,7 @@ export default function LeavePage() {
               </form>
             </div>
 
-            <div className="bg-card rounded-2xl border border-info/20 shadow-sm p-5 bg-info/5">
+            <div className="rounded-2xl border border-info/20 shadow-sm p-5 bg-info/5">
               <div className="flex items-start gap-3">
                 <FileText className="w-5 h-5 text-info mt-0.5" />
                 <div>

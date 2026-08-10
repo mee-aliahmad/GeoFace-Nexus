@@ -11,7 +11,7 @@ export default function SessionAlertPage() {
   const { id } = useParams();
   const navigate = useNavigate();
   const alert = useAlertStore((s) => s.getAlertById)(id || '');
-  const verifyAlert = useAlertStore((s) => s.verifyAlert);
+  const refreshAlerts = useAlertStore((s) => s.fetch);
   const shift = useShiftStore((s) => s.getShiftById)(alert?.shiftId || '');
   const [showVerification, setShowVerification] = useState(false);
   const [countdown, setCountdown] = useState(ALERT_RESPONSE_TIME_LIMIT);
@@ -24,8 +24,25 @@ export default function SessionAlertPage() {
 
   if (!alert) return <div className="p-6 text-center text-muted-foreground">Alert not found</div>;
 
-  if (showVerification && shift) {
-    return <VerificationFlow type="session-alert" employeeId={alert.employeeId} shiftId={alert.shiftId} siteId={alert.siteId} siteName={alert.siteName} onComplete={(success) => { if (success) verifyAlert(alert.id); navigate('/alerts', { replace: true }); }} onBack={() => setShowVerification(false)} />;
+  // No longer gated on `shift`: an ad-hoc alert has no linked shift, and
+  // requiring one silently disabled the Respond button for those.
+  if (showVerification) {
+    return (
+      <VerificationFlow
+        type="session-alert"
+        employeeId={alert.employeeId}
+        shiftId={alert.shiftId}
+        siteId={alert.siteId}
+        siteName={alert.siteName}
+        alertId={alert.id}
+        onComplete={() => {
+          // The server decided the outcome; re-read it rather than assuming.
+          void refreshAlerts();
+          navigate('/alerts', { replace: true });
+        }}
+        onBack={() => setShowVerification(false)}
+      />
+    );
   }
 
   const mins = Math.floor(countdown / 60);

@@ -4,6 +4,16 @@ import { CheckCircle, XCircle, Clock, MapPin, Eye, User } from 'lucide-react';
 import { useAuthStore } from '@/store/authStore';
 import { useAlertStore } from '@/store/alertStore';
 
+/** ISO timestamp -> "10:30 AM". These fields are timestamps now, so rendering
+ *  them raw printed the whole ISO string. */
+const clock = (value: string | null | undefined) => {
+  if (!value) return '—';
+  const d = new Date(value);
+  return Number.isNaN(d.getTime())
+    ? '—'
+    : d.toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit' });
+};
+
 const statusColors: Record<string, string> = { verified: 'bg-secondary/10 text-secondary', missed: 'bg-danger/10 text-danger', failed: 'bg-danger/10 text-danger', pending: 'bg-warning/10 text-warning' };
 
 export default function AlertsPage() {
@@ -44,7 +54,7 @@ export default function AlertsPage() {
               <div className="flex items-start justify-between mb-3">
                 <div>
                   <p className="text-sm text-muted-foreground mb-1">{alert.date}</p>
-                  <p className="font-semibold text-foreground">Alert at {alert.scheduledTime}</p>
+                  <p className="font-semibold text-foreground">Alert at {clock(alert.scheduledTime)}</p>
                 </div>
                 <span className={`px-2 py-0.5 text-[10px] font-semibold rounded-full capitalize ${statusColors[alert.status] || statusColors.pending}`}>{alert.status}</span>
               </div>
@@ -54,13 +64,21 @@ export default function AlertsPage() {
                   <div className="flex items-center gap-4 mb-3">
                     <div className="flex items-center gap-1.5 text-sm text-muted-foreground">
                       <Clock className="w-4 h-4" />
-                      <span>Responded at {alert.responseTime || '—'}</span>
+                      <span>Responded at {clock(alert.responseTime)}</span>
                     </div>
                   </div>
+                  {/* Real per-check results rather than three hardcoded green
+                      chips, so a partial failure is visible here too. */}
                   <div className="flex gap-2">
-                    <div className="flex items-center gap-1 text-xs text-secondary bg-secondary/10 px-2 py-1 rounded"><MapPin className="w-3 h-3" /> Location</div>
-                    <div className="flex items-center gap-1 text-xs text-secondary bg-secondary/10 px-2 py-1 rounded"><Eye className="w-3 h-3" /> Liveness</div>
-                    <div className="flex items-center gap-1 text-xs text-secondary bg-secondary/10 px-2 py-1 rounded"><User className="w-3 h-3" /> Face</div>
+                    {([
+                      ['Location', alert.locationVerified, MapPin],
+                      ['Liveness', alert.livenessVerified, Eye],
+                      ['Face', alert.faceVerified, User],
+                    ] as const).map(([label, ok, Icon]) => (
+                      <div key={label} className={`flex items-center gap-1 text-xs px-2 py-1 rounded ${ok === false ? 'text-danger bg-danger/10' : 'text-secondary bg-secondary/10'}`}>
+                        <Icon className="w-3 h-3" /> {label}
+                      </div>
+                    ))}
                   </div>
                 </>
               )}
@@ -75,7 +93,7 @@ export default function AlertsPage() {
                 <div className="space-y-2">
                   <div className="flex items-center gap-1.5 text-sm text-muted-foreground">
                     <Clock className="w-4 h-4" />
-                    <span>Attempted at {alert.responseTime || '—'}</span>
+                    <span>Attempted at {clock(alert.responseTime)}</span>
                   </div>
                   <div className="bg-danger/10 border border-danger/20 rounded-lg p-3">
                     <p className="text-sm text-danger font-semibold">Face verification failed</p>

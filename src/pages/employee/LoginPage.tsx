@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { useNavigate } from 'react-router-dom';
+import { Navigate, useNavigate } from 'react-router-dom';
 import { useForm } from 'react-hook-form';
 import { zodResolver } from '@hookform/resolvers/zod';
 import { employeeLoginSchema, type EmployeeLoginFormData } from '@/lib/validations/loginSchema';
@@ -16,11 +16,15 @@ export default function LoginPage() {
   const permissionsGranted = localStorage.getItem('gfn_permissions_granted') === 'true';
   const postLoginRoute = permissionsGranted ? '/dashboard' : '/permissions';
 
-  if (isAuthenticated && role === 'employee') { navigate(postLoginRoute, { replace: true }); return null; }
+  // Only skip the form when an EMPLOYEE is already signed in — a signed-in
+  // admin must still be able to reach this page to switch accounts.
+  // <Navigate> rather than a mid-render navigate(), which React does not
+  // guarantee will run, so reloading while signed in used to do nothing.
+  if (isAuthenticated && role === 'employee') return <Navigate to={postLoginRoute} replace />;
 
-  const onSubmit = (data: EmployeeLoginFormData) => {
+  const onSubmit = async (data: EmployeeLoginFormData) => {
     setServerError('');
-    const result = login({ id: data.employeeId, password: data.password });
+    const result = await login({ id: data.employeeId, password: data.password });
     if (result.success) navigate(postLoginRoute, { replace: true });
     else setServerError(result.error || 'Invalid credentials');
   };

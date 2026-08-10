@@ -1,13 +1,15 @@
 import { useParams, useNavigate } from 'react-router-dom';
 import { ArrowLeft, Mail, Phone, MapPin, Calendar, Shield, Clock, Camera, Edit } from 'lucide-react';
-import { employees } from '@/data/employees';
-import { sites } from '@/data/sites';
+import { useEmployeeStore } from '@/store/employeeStore';
+import { useSiteStore } from '@/store/siteStore';
 import { useShiftStore } from '@/store/shiftStore';
 import { useAttendanceStore } from '@/store/attendanceStore';
 import { ActivityTimeline } from '@/components/ActivityTimeline';
 import { activityTimelineEvents } from '@/data/activityTimeline';
 
 export default function EmployeeDetailPage() {
+  const employees = useEmployeeStore((s) => s.employees);
+  const sites = useSiteStore((s) => s.sites);
   const { id } = useParams();
   const navigate = useNavigate();
   const emp = employees.find((e) => e.id === id);
