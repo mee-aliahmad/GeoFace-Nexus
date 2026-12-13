@@ -7,21 +7,78 @@ The codebase holds **two UIs in one app**:
 - **Employee mobile app** — a phone-width UI (`max-w-[430px]`) for checking in, responding to session alerts, requesting leave, and filing incident reports.
 - **Admin dashboard** — a desktop UI (fixed sidebar + header) for managing employees, sites, geofences, shifts, attendance, alerts, leave, and incidents.
 
-> **Full stack.** A FastAPI + PostgreSQL backend lives in [backend/](backend/); the React app reads everything from it. Login is JWT-backed, geofencing is real haversine maths against the site's stored radius, and the camera and GPS are real device APIs. The face *matching* engine is still a deterministic stub — see [Known limitations](#known-limitations--next-steps).
+> **Full stack.** A FastAPI + PostgreSQL backend lives in [backend/](backend/); the React app reads everything from it. Login is JWT-backed, geofencing is real haversine maths against the site's stored radius, the camera and GPS are real device APIs, and face matching runs RetinaFace + ArcFace + MiniFASNet anti-spoof under onnxruntime (`FACE_ENGINE=uniface`). A deterministic `stub` engine remains selectable for tests and local development — it verifies nobody.
 
 ---
 
+## Setting up on a new machine
+
+A fresh clone will **not** run on its own. `backend/.env` is gitignored — it holds a database
+password and API secrets — so the first thing anyone needs is their own copy.
+
+**Prerequisites:** Python **3.11+** · Node **18+** · a PostgreSQL database (Supabase free tier
+is fine) · a Cloudinary account (optional — `STORAGE_BACKEND=local` works without one).
+
+```bash
+git clone https://github.com/mee-aliahmad/GeoFace-Nexus.git
+cd GeoFace-Nexus
+
+# 1. Backend dependencies
+cd backend
+python -m venv venv
+./venv/Scripts/python.exe -m pip install -r requirements.txt   # Windows
+# source venv/bin/activate && pip install -r requirements.txt  # macOS/Linux
+```
+
+**2. Create `backend/.env`.** Copy `.env.example` and fill in at minimum:
+
+```ini
+DATABASE_URL=postgresql://...      # your own database, see the notes below
+JWT_SECRET=                        # 32+ bytes, or startup fails with an explicit error
+STORAGE_BACKEND=local              # or cloudinary + the three keys
+FACE_ENGINE=uniface                # or `stub` to skip model downloads
+```
+
+Generate a secret with:
+`python -c "import secrets; print(secrets.token_urlsafe(48))"`
+
+**3. Create the schema and demo data**
+
+```bash
+./venv/Scripts/python.exe -m alembic upgrade head
+./venv/Scripts/python.exe -m app.seed
+```
+
+**4. Verify before running anything else**
+
+```bash
+./venv/Scripts/python.exe -m app.check_storage   # only if STORAGE_BACKEND=cloudinary
+./venv/Scripts/python.exe -m pytest              # 148 tests
+```
+
+### Things that catch people out
+
+- **Supabase:** use the **session pooler** host on port **5432**. The direct
+  `db.<ref>.supabase.co` host is IPv6-only and fails to resolve on IPv4-only machines, and
+  transaction mode (6543) breaks Alembic.
+- **First run with `FACE_ENGINE=uniface` downloads ~27MB** of ONNX weights to
+  `~/.uniface/models`, so it needs network and takes a minute. Set `FACE_ENGINE=stub` to skip
+  that — but the stub verifies nobody, so never use it for anything real.
+- **A different database means different face templates.** Templates are rows, not files:
+  point at a new database and everyone must enrol again. Seeded employees have placeholder
+  photos with no real face in them, so only the admin screens work until someone enrols.
+- **Camera and GPS need HTTPS.** They are blocked on `http://LAN-IP`, so testing on a phone
+  needs a tunnel — see the device-testing section.
+
 ## Quick start
 
-The app needs **two processes**: the FastAPI backend and the Vite dev server. The frontend is
-no longer standalone — it reads everything from the API.
+Once set up, the app needs **two processes**: the FastAPI backend and the Vite dev server.
+The frontend is not standalone — it reads everything from the API.
 
 **1. Backend** (terminal 1)
 
 ```bash
 cd backend
-./venv/Scripts/python.exe -m alembic upgrade head    # create/refresh the schema
-./venv/Scripts/python.exe -m app.seed                # demo data; --reset to rebuild
 ./venv/Scripts/python.exe -m uvicorn app.main:app --port 8000
 ```
 
@@ -57,7 +114,7 @@ router**, so real URLs look like `http://localhost:5173/#/login`.
 | `python -m alembic downgrade base` | Drop everything (verified clean) |
 | `python -m app.seed --reset` | Rebuild demo data |
 | `python -m app.check_storage` | Upload + read back a test image, to verify storage credentials |
-| `python -m pytest` | 100 tests |
+| `python -m pytest` | 148 tests |
 
 Prefix with `./venv/Scripts/` or activate the venv first:
 `source venv/Scripts/activate` (Git Bash) · `.\venv\Scripts\Activate.ps1` (PowerShell).

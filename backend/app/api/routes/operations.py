@@ -46,6 +46,8 @@ from app.schemas.operations import (
     NotificationOut,
 )
 from app.api.responses import evidence_response
+from app.services.alert_dispatch import dispatch_due_alerts, is_visible_to_employee
+from app.services.alert_status import effective_alert_status
 from app.services.audit import record_audit
 from app.services.codes import next_code
 from app.services.storage import store_frame
@@ -113,7 +115,9 @@ def _alert_out(a: Alert, employee, profile, site, shift_code) -> AlertOut:
         scheduled_time=a.scheduled_time,
         response_deadline=a.response_deadline,
         response_time=a.response_time,
-        status=a.alert_status,
+        # Derived, not stored: an unanswered alert past its deadline is missed,
+        # and nothing writes that back on a timer.
+        status=effective_alert_status(a.alert_status, a.response_deadline, a.response_time),
         # Straight from the row now — previously all three were derived from
         # alert_status, so a face-only failure was indistinguishable.
         location_verified=a.location_verified,
@@ -127,6 +131,15 @@ def _alert_out(a: Alert, employee, profile, site, shift_code) -> AlertOut:
 def list_alerts(
     db: Session = Depends(get_db), user: User = Depends(get_current_user)
 ) -> list[AlertOut]:
+    if user.role == Role.EMPLOYEE:
+        # No scheduler, so due alerts are notified on the way past.
+        dispatch_due_alerts(db, user.user_id)
+        # Future alerts are withheld: seeing the next check coming would let an
+        # employee who is off site simply be back in time for it.
+        return [
+            _alert_out(*row) for row in _alert_rows(db, user)
+            if is_visible_to_employee(row[0])
+        ]
     return [_alert_out(*row) for row in _alert_rows(db, user)]
 
 
@@ -150,8 +163,9 @@ def create_alert(
         alert_status=AlertStatus.PENDING,
     )
     db.add(alert)
-    _notify(db, payload.employee_id, "Session alert",
-            payload.message or "Please verify your presence", NotificationCategory.ALERT)
+    # Deliberately no notification here: dispatch_due_alerts announces an alert
+    # when it comes due. Notifying at creation would tell the employee about a
+    # check scheduled hours ahead, which is exactly what makes it worthless.
     record_audit(db, admin, AuditAction.ALERT_SENT, "alerts", employee.name, "alert",
                  "Manual session alert sent")
     db.commit()
@@ -415,6 +429,10 @@ def review_incident(
 def list_notifications(
     db: Session = Depends(get_db), user: User = Depends(get_current_user)
 ) -> list[NotificationOut]:
+    # Also dispatched here, not only from /alerts: opening the notifications
+    # screen is the other way an employee would expect to find out.
+    if user.role == Role.EMPLOYEE:
+        dispatch_due_alerts(db, user.user_id)
     rows = db.scalars(
         select(Notification)
         .where(Notification.user_id == user.user_id)

@@ -24,14 +24,27 @@ export default function DashboardPage() {
   const shifts = useShiftStore((s) => s.shifts);
   const isCheckedIn = useAttendanceStore((s) => s.isCheckedIn);
   const todayRecord = useAttendanceStore((s) => s.getTodayRecord)(employeeId);
-  const alerts = useAlertStore((s) => s.getEmployeeAlerts)(employeeId);
+  const allAlerts = useAlertStore((s) => s.getEmployeeAlerts)(employeeId);
 
   const activeShift = getActiveShift(employeeId);
+  // The card is headed "Today's Session Alerts" but was counting every alert
+  // this employee has ever had, so a fresh shift opened at "0 of 6" with six
+  // missed alerts inherited from previous days.
+  const today = new Date().toISOString().split('T')[0];
+  const alerts = allAlerts.filter(
+    (a) => a.date === today && (!activeShift || a.shiftId === activeShift.id),
+  );
   const checkedIn = isCheckedIn(employeeId);
   const completedAlerts = alerts.filter((a) => a.status === 'verified').length;
   // Was `alerts.length || 6`, which reported six pending alerts when the
   // employee had none at all.
   const totalAlerts = alerts.length;
+  // Counted explicitly rather than as `total - completed`: that lumped missed
+  // and failed alerts in with pending ones, so a missed alert was still shown
+  // as awaiting a response the employee could no longer give.
+  const missedAlerts = alerts.filter((a) => a.status === 'missed').length;
+  const failedAlerts = alerts.filter((a) => a.status === 'failed').length;
+  const pendingAlerts = alerts.filter((a) => a.status === 'pending').length;
 
   // Real site + live GPS, replacing a hardcoded `isInsideGeofence = true`.
   const site = useSiteStore((s) => (activeShift ? s.getById(activeShift.siteId) : undefined));
@@ -151,7 +164,25 @@ export default function DashboardPage() {
              pretending it is already running. */
           <div className="bg-card rounded-2xl border border-border shadow-sm p-5">
             <h3 className="font-bold text-foreground mb-1">No Active Shift</h3>
-            {nextShift ? (
+            {checkedIn ? (
+              /* Still checked in with no live shift: the shift ended before a
+                 check-out was recorded. Without a route out of here the
+                 attendance record stays open indefinitely, and the panel
+                 contradicted itself by reporting no shift while the employee
+                 was, as far as the system knew, still on one. */
+              <>
+                <p className="text-sm text-muted-foreground mb-3">
+                  Your shift has ended but you are still checked in
+                  {todayRecord?.checkInTime ? ` since ${todayRecord.checkInTime}` : ''}.
+                </p>
+                <button
+                  onClick={() => navigate('/check-out')}
+                  className="w-full py-3 bg-danger text-danger-foreground rounded-xl font-semibold hover:bg-danger/90 transition-colors"
+                >
+                  Check Out Now
+                </button>
+              </>
+            ) : nextShift ? (
               <>
                 <p className="text-sm text-muted-foreground mb-3">
                   Your next shift has not started yet.
@@ -208,17 +239,38 @@ export default function DashboardPage() {
         {/* Only once checked in. Session alerts fire during a shift to confirm
             the employee is still on site, so before check-in there is nothing
             to respond to and the card was just noise. */}
-        {checkedIn && totalAlerts > 0 && (
+        {/* Requires a live shift, not just an open check-in. Once the shift is
+            over the card is history, and history belongs on /alerts — it was
+            still showing "0 of 6, 6 missed" under a "No Active Shift" panel. */}
+        {activeShift && checkedIn && totalAlerts > 0 && (
           <div className="bg-card rounded-2xl border border-border shadow-sm p-5 cursor-pointer" onClick={() => navigate('/alerts')}>
             <div className="flex items-center justify-between mb-3">
               <h3 className="font-bold text-foreground">Today's Session Alerts</h3>
               <span className="px-2 py-0.5 text-[10px] font-semibold rounded-full bg-warning/10 text-warning">{completedAlerts} of {totalAlerts}</span>
             </div>
             <div className="bg-muted/50 rounded-lg p-3">
-              <p className="text-sm text-muted-foreground">{completedAlerts} completed • {totalAlerts - completedAlerts} pending</p>
+              <p className="text-sm text-muted-foreground">
+                {[
+                  `${completedAlerts} completed`,
+                  pendingAlerts > 0 ? `${pendingAlerts} pending` : null,
+                  missedAlerts > 0 ? `${missedAlerts} missed` : null,
+                  failedAlerts > 0 ? `${failedAlerts} failed` : null,
+                ].filter(Boolean).join(' • ')}
+              </p>
+              {/* One segment per alert, coloured by its own outcome — a missed
+                  alert reads red rather than sitting grey as if still open. */}
               <div className="flex gap-1 mt-2">
-                {Array.from({ length: totalAlerts }).map((_, i) => (
-                  <div key={i} className={`h-1.5 flex-1 rounded-full ${i < completedAlerts ? 'bg-secondary' : 'bg-muted'}`} />
+                {alerts.map((a) => (
+                  <div
+                    key={a.id}
+                    title={a.status}
+                    className={`h-1.5 flex-1 rounded-full ${
+                      a.status === 'verified' ? 'bg-secondary'
+                        : a.status === 'missed' ? 'bg-danger'
+                        : a.status === 'failed' ? 'bg-warning'
+                        : 'bg-muted'
+                    }`}
+                  />
                 ))}
               </div>
             </div>

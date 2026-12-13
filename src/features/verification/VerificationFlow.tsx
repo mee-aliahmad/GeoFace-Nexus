@@ -7,6 +7,9 @@ import type { VerificationType } from './types';
 import { VERIFICATION_TIMEOUT_MS } from '@/constants';
 import { useCamera } from '@/hooks/useCamera';
 import { useGeolocation } from '@/hooks/useGeolocation';
+import { useSiteStore } from '@/store/siteStore';
+import { checkGeofence } from '@/lib/geo';
+import { GeofenceMap } from '@/components/GeofenceMap';
 
 interface VerificationFlowProps {
   type: VerificationType;
@@ -33,9 +36,20 @@ export function VerificationFlow({ type, employeeId, shiftId, siteId, siteName, 
   const [scanStep, setScanStep] = useState<'ready' | 'scanning' | 'processing'>('ready');
   const [scanInstruction, setScanInstruction] = useState('Position your face inside the frame');
   const [scanProgress, setScanProgress] = useState(0);
-  const [isInside] = useState(true);
-  const distance = 35;
-  const radius = 100;
+
+  // Was `useState(true)` with a hardcoded 35m against a 100m radius, so this
+  // screen said "inside the assigned site" no matter where the employee stood.
+  // The server still rejected the submission, which made a correct refusal look
+  // like a bug arriving from nowhere at the end of the flow.
+  const site = useSiteStore((s) => s.getById(siteId));
+  const fence = site && position
+    ? checkGeofence(site.latitude, site.longitude, site.radius,
+                    position.latitude, position.longitude)
+    : null;
+  const locating = !position;
+  const isInside = fence?.inside ?? false;
+  const distance = fence ? Math.round(fence.distanceM) : null;
+  const radius = site?.radius ?? null;
 
   useEffect(() => {
     startVerification(type, employeeId, shiftId, siteId, siteName);
@@ -150,24 +164,60 @@ export function VerificationFlow({ type, employeeId, shiftId, siteId, siteName, 
           <p className="text-white/80 text-sm mt-1">{siteName}</p>
         </div>
         <div className="flex-1 px-6 py-6 space-y-4 overflow-y-auto">
-          <div className="bg-card rounded-xl shadow-sm border border-border p-4 aspect-square bg-muted flex items-center justify-center">
-            <div className="text-center">
-              <MapPin className="w-16 h-16 text-primary mx-auto mb-2" />
-              <p className="text-sm text-muted-foreground">Map View</p>
+          {/* The real fence and the real device position, replacing a static
+              "Map View" tile that showed neither. */}
+          {site ? (
+            <GeofenceMap
+              latitude={site.latitude}
+              longitude={site.longitude}
+              radius={site.radius}
+              device={position}
+              inside={isInside}
+              label={site.name}
+              className="w-full aspect-square"
+            />
+          ) : (
+            <div className="rounded-xl bg-muted p-4 text-sm text-muted-foreground">
+              This shift's site has no coordinates on record.
             </div>
-          </div>
-          <div className={`rounded-xl shadow-sm border-2 p-4 ${isInside ? 'border-secondary bg-secondary/5' : 'border-danger bg-danger/5'}`}>
+          )}
+          <div className={`rounded-xl shadow-sm border-2 p-4 ${
+            locating ? 'border-border bg-muted/30'
+              : isInside ? 'border-secondary bg-secondary/5' : 'border-danger bg-danger/5'
+          }`}>
             <div className="flex items-start gap-3">
-              <div className={`p-2 rounded-lg ${isInside ? 'bg-secondary/10' : 'bg-danger/10'}`}>
-                <Navigation className={`w-6 h-6 ${isInside ? 'text-secondary' : 'text-danger'}`} />
+              <div className={`p-2 rounded-lg ${
+                locating ? 'bg-muted' : isInside ? 'bg-secondary/10' : 'bg-danger/10'
+              }`}>
+                <Navigation className={`w-6 h-6 ${
+                  locating ? 'text-muted-foreground'
+                    : isInside ? 'text-secondary' : 'text-danger'
+                }`} />
               </div>
               <div className="flex-1">
-                <h3 className={`font-bold mb-1 ${isInside ? 'text-secondary' : 'text-danger'}`}>
-                  {isInside ? 'You are inside the assigned site' : 'You are outside the assigned site'}
+                <h3 className={`font-bold mb-1 ${
+                  locating ? 'text-foreground'
+                    : isInside ? 'text-secondary' : 'text-danger'
+                }`}>
+                  {locating
+                    ? 'Finding your location...'
+                    : isInside
+                      ? 'You are inside the assigned site'
+                      : 'You are outside the assigned site'}
                 </h3>
                 <div className="space-y-1 text-sm text-foreground">
-                  <p>Distance from site: <span className="font-semibold">{distance}m</span></p>
-                  <p>Allowed radius: <span className="font-semibold">{radius}m</span></p>
+                  <p>
+                    Distance from site:{' '}
+                    <span className="font-semibold">
+                      {distance !== null ? `${distance}m` : '—'}
+                    </span>
+                  </p>
+                  <p>
+                    Allowed radius:{' '}
+                    <span className="font-semibold">
+                      {radius !== null ? `${radius}m` : 'not set'}
+                    </span>
+                  </p>
                 </div>
               </div>
             </div>
@@ -176,20 +226,30 @@ export function VerificationFlow({ type, employeeId, shiftId, siteId, siteName, 
             <h4 className="font-semibold text-foreground text-sm">Location Details</h4>
             <div className="space-y-1 text-sm text-muted-foreground">
               <p>Site: {siteName}</p>
-              <p>Geofence Radius: {radius}m</p>
-              <p>Current Distance: {distance}m from center</p>
-              <p>GPS Accuracy: High</p>
+              <p>Geofence Radius: {radius !== null ? `${radius}m` : 'not set'}</p>
+              <p>Current Distance: {distance !== null ? `${distance}m from center` : 'unknown'}</p>
+              {/* The real reading. "GPS Accuracy: High" was printed
+                  unconditionally, including with no fix at all. */}
+              <p>
+                GPS Accuracy:{' '}
+                {position?.accuracy ? `±${Math.round(position.accuracy)}m` : 'waiting for a fix'}
+              </p>
             </div>
           </div>
-          <button className="w-full inline-flex items-center justify-center gap-2 rounded-md text-sm font-medium h-10 px-6 border bg-background text-foreground hover:bg-accent hover:text-accent-foreground">
-            <RefreshCw className="w-5 h-5 mr-2" />Refresh Location
-          </button>
         </div>
         <div className="p-6 border-t border-border bg-card">
           <button onClick={handleGeofenceVerify} disabled={!isInside} className="w-full inline-flex items-center justify-center gap-2 rounded-md text-sm font-medium h-10 px-6 bg-primary text-primary-foreground hover:bg-primary/90 disabled:opacity-50 disabled:pointer-events-none">
-            {isInside ? 'Start Face Verification' : 'Cannot Verify — Outside Geofence'}
+            {locating
+              ? 'Waiting for your location...'
+              : isInside
+                ? 'Start Face Verification'
+                : 'Cannot Verify — Outside Geofence'}
           </button>
-          {!isInside && <p className="text-xs text-center text-muted-foreground mt-2">Move inside the assigned site to mark attendance</p>}
+          {!isInside && !locating && (
+            <p className="text-xs text-center text-muted-foreground mt-2">
+              Move inside the assigned site to mark attendance
+            </p>
+          )}
         </div>
       </div>
     );
@@ -354,7 +414,9 @@ export function VerificationFlow({ type, employeeId, shiftId, siteId, siteName, 
           </>
         )}
         <button onClick={() => onComplete(isSuccess)} className="w-full inline-flex items-center justify-center gap-2 rounded-md text-sm font-medium h-10 px-6 bg-primary text-primary-foreground hover:bg-primary/90">
-          {isSuccess ? 'Go to Home' : 'Try Again'}
+          {/* A successful check-in continues to check-out rather than home, so
+              the label has to say where it actually goes. */}
+          {isSuccess ? (type === 'check-in' ? 'Continue to Check-Out' : 'Go to Home') : 'Try Again'}
         </button>
       </div>
     </div>

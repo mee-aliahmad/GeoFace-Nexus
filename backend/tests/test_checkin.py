@@ -111,19 +111,26 @@ def test_skewed_device_clock_is_rejected(client, employee_headers, head_office_i
 def test_liveness_flag_from_the_client_does_not_decide_the_outcome(
     client, employee_headers, head_office_id
 ):
-    """Doc §3.1 — livenessPassed is a hint; the server re-runs its own check."""
-    honest = _check_in(
-        client, employee_headers, head_office_id, ALI_FRAME, SITE_LAT, SITE_LNG,
-        livenessPassed="false",
-    ).json()
-    assert honest["status"] == "verified"
+    """Doc §3.1 — livenessPassed is a hint; the server re-runs its own check.
 
-    # ...and claiming it passed cannot rescue a face that does not match.
+    The impostor goes first deliberately. A failed attempt leaves the employee
+    not-checked-in, so the honest check-in that follows is still a legal
+    transition; doing it the other way round now hits the duplicate-check-in
+    guard rather than testing anything about liveness.
+    """
+    # Claiming liveness passed cannot rescue a face that does not match.
     lying = _check_in(
         client, employee_headers, head_office_id, IMPOSTOR_FRAME, SITE_LAT, SITE_LNG,
         livenessPassed="true",
     ).json()
     assert lying["status"] == "failed"
+
+    # ...and denying it cannot sink a face that does.
+    honest = _check_in(
+        client, employee_headers, head_office_id, ALI_FRAME, SITE_LAT, SITE_LNG,
+        livenessPassed="false",
+    ).json()
+    assert honest["status"] == "verified"
 
 
 def test_check_in_requires_authentication(client, head_office_id):

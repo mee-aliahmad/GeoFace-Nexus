@@ -38,7 +38,7 @@ export default function CheckInPage() {
 
   if (!activeShift) {
     return (
-      <div className="h-screen flex flex-col items-center justify-center px-6 text-center">
+      <div className="flex-1 min-h-0 flex flex-col items-center justify-center px-6 text-center">
         <Clock className="w-16 h-16 text-muted-foreground mb-4" />
         <h2 className="text-xl font-bold text-foreground mb-2">No Active Shift</h2>
         <p className="text-sm text-muted-foreground mb-6">You don't have an active shift right now</p>
@@ -49,7 +49,7 @@ export default function CheckInPage() {
 
   if (alreadyCheckedIn) {
     return (
-      <div className="h-screen flex flex-col items-center justify-center px-6 text-center">
+      <div className="flex-1 min-h-0 flex flex-col items-center justify-center px-6 text-center">
         <div className="bg-secondary/10 p-6 rounded-full mb-4"><Navigation className="w-16 h-16 text-secondary" /></div>
         <h2 className="text-xl font-bold text-foreground mb-2">Already Checked In</h2>
         <p className="text-sm text-muted-foreground mb-6">Your shift is in progress. Check out when it ends.</p>
@@ -60,7 +60,7 @@ export default function CheckInPage() {
   }
 
   return (
-    <div className="h-screen w-full bg-background flex flex-col">
+    <div className="flex-1 min-h-0 w-full bg-background flex flex-col">
       <div className="bg-gradient-to-br from-primary to-primary/90 p-6 pb-12">
         <div className="text-center text-white space-y-2">
           <h1 className="text-2xl font-bold">Ready to Start?</h1>
@@ -68,7 +68,7 @@ export default function CheckInPage() {
         </div>
       </div>
 
-      <div className="flex-1 px-6 -mt-6 pb-24 overflow-y-auto">
+      <div className="flex-1 min-h-0 px-6 -mt-6 pb-6 overflow-y-auto">
         <div className="bg-card rounded-2xl border-2 border-primary/20 shadow-sm p-5 mb-4">
           <div className="mb-4">
             <div className="flex items-center gap-2 mb-2">
@@ -202,13 +202,6 @@ export default function CheckInPage() {
                 <p className="text-xs text-muted-foreground">You're all set and attendance is recorded</p>
               </div>
             </div>
-          </div>
-        </div>
-
-        <div className="aspect-video bg-muted rounded-xl flex items-center justify-center mb-4">
-          <div className="text-center">
-            <Navigation className="w-12 h-12 text-muted-foreground mx-auto mb-2" />
-            <p className="text-sm text-muted-foreground">Location Map Preview</p>
           </div>
         </div>
 

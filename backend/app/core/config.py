@@ -44,12 +44,23 @@ class Settings(BaseSettings):
     SHIFT_ACTIVE_GRACE_MINUTES: int = 5
 
     # ─── Verification ──────────────────────────────────────────────────
-    # stub | deepface | onnx — see app/services/face/__init__.py.
+    # uniface | stub | deepface | onnx — see app/services/face/__init__.py.
+    # `stub` verifies nobody and exists for tests and local development.
     FACE_ENGINE: str = "stub"
     # Cosine DISTANCE, so lower is stricter. 0.40 is the conventional ArcFace
     # operating point; doc §8 specified no threshold, so this is the documented
     # default rather than an implicit one.
     FACE_MATCH_THRESHOLD: float = 0.40
+    # Minimum MiniFASNet confidence for a frame to count as a live face.
+    # Raising it rejects more borderline frames — stricter against a printed
+    # photo or a screen, at the cost of more retries for genuine employees.
+    SPOOF_THRESHOLD: float = 0.55
+    # Below this detector confidence the frame is treated as having no face at
+    # all, rather than embedding a poor crop and risking a false match.
+    FACE_DETECTOR_CONFIDENCE: float = 0.60
+    # Which UniFace models to load.
+    FACE_DETECTOR: str = "retinaface"
+    FACE_RECOGNIZER: str = "arcface"
     # Reject a check-in whose device clock is further than this from the
     # server's — guards replayed or back-dated frames (doc §9 anti-tamper).
     MAX_CLOCK_SKEW_SECONDS: int = 300

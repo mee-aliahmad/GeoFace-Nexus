@@ -120,3 +120,40 @@ def test_an_unenrolled_employee_cannot_check_in(client, admin_headers, head_offi
     body = response.json()
     assert body["status"] == "failed"
     assert body["reason"] == "No enrolled face template"
+
+
+def test_admin_can_reset_an_employee_password(client, admin_headers):
+    """PATCH used to accept `password`, return 200, and change nothing — the
+    field was absent from EmployeeUpdate, so Pydantic dropped it silently. An
+    admin resetting a password had no way to tell it had not worked."""
+    employee_id, _ = _new_employee(client, admin_headers)
+
+    reset = client.patch(
+        f"/employees/{employee_id}", headers=admin_headers, json={"password": "brandnew123"}
+    )
+    assert reset.status_code == 200
+
+    code = client.get(f"/employees/{employee_id}", headers=admin_headers).json()["employeeCode"]
+    assert client.post(
+        "/auth/login", json={"employeeCode": code, "password": "brandnew123"}
+    ).status_code == 200
+    # The old password must stop working.
+    assert client.post(
+        "/auth/login", json={"employeeCode": code, "password": "newhire123"}
+    ).status_code == 401
+
+
+def test_password_reset_is_audited(client, admin_headers):
+    employee_id, _ = _new_employee(client, admin_headers)
+    client.patch(
+        f"/employees/{employee_id}", headers=admin_headers, json={"password": "brandnew123"}
+    )
+    entries = client.get("/audit-log", headers=admin_headers).json()
+    assert any("password reset" in (e.get("details") or "") for e in entries)
+
+
+def test_a_short_password_is_rejected_on_update(client, admin_headers):
+    employee_id, _ = _new_employee(client, admin_headers)
+    assert client.patch(
+        f"/employees/{employee_id}", headers=admin_headers, json={"password": "short"}
+    ).status_code == 422
