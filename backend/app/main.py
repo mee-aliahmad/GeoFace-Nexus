@@ -1,3 +1,6 @@
+import logging
+from contextlib import asynccontextmanager
+
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
@@ -16,8 +19,27 @@ from app.api.routes import (
 from app.core.config import get_settings
 
 settings = get_settings()
+logger = logging.getLogger(__name__)
 
-app = FastAPI(title=settings.PROJECT_NAME, version=settings.VERSION)
+
+@asynccontextmanager
+async def lifespan(_: FastAPI):
+    """Load the face engine before accepting traffic.
+
+    Eagerly, not on the first check-in: a misconfigured real engine should stop
+    the server from starting at all, rather than surfacing as a failed
+    verification for whoever happens to check in first. get_face_engine()
+    raises FaceEngineUnavailable rather than falling back to the stub, so this
+    propagates and the process exits.
+    """
+    from app.services.face import get_face_engine
+
+    engine = get_face_engine()
+    logger.info("Startup complete - face engine '%s' active.", engine.name)
+    yield
+
+
+app = FastAPI(title=settings.PROJECT_NAME, version=settings.VERSION, lifespan=lifespan)
 
 # The frontend is a separate Vite dev server, so it is cross-origin in dev.
 app.add_middleware(

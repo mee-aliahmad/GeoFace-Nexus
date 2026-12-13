@@ -10,6 +10,10 @@ import { useEmployeeStore } from '@/store/employeeStore';
 import { useSiteStore } from '@/store/siteStore';
 import { useAuditStore } from '@/store/auditStore';
 
+/** How often the employee app re-checks for a session alert coming due.
+ *  Response windows are minutes long, so this has to be well inside one. */
+const ALERT_POLL_MS = 30_000;
+
 /**
  * Loads the API-backed stores once, after authentication.
  *
@@ -56,6 +60,29 @@ export function useHydrateStores(): boolean {
 
     return () => {
       cancelled = true;
+    };
+  }, [isAuthenticated, role]);
+
+  // Session alerts appear on the server's clock, not in response to anything
+  // the employee does, and they expire in minutes. Without polling, one would
+  // sit unseen until the next navigation and be missed through no fault of
+  // theirs. Only these two endpoints — the rest change when the user acts.
+  useEffect(() => {
+    if (!isAuthenticated || role !== 'employee') return;
+
+    const poll = () => {
+      // Skipped while the tab is hidden: a backgrounded phone browser does not
+      // need the traffic, and the visibility listener catches up on return.
+      if (document.visibilityState !== 'visible') return;
+      void useAlertStore.getState().fetch();
+      void useNotificationStore.getState().fetch();
+    };
+
+    const timer = setInterval(poll, ALERT_POLL_MS);
+    document.addEventListener('visibilitychange', poll);
+    return () => {
+      clearInterval(timer);
+      document.removeEventListener('visibilitychange', poll);
     };
   }, [isAuthenticated, role]);
 

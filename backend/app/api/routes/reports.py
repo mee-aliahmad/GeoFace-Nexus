@@ -23,6 +23,7 @@ from app.models.enums import AlertStatus, AttendanceStatus, MarkType, Verificati
 from app.models.operations import Alert, IncidentReport, LeaveRequest
 from app.models.site import Site
 from app.models.user import EmployeeProfile, User
+from app.services.alert_status import effective_alert_status
 from app.services.reportgen import Report, to_csv, to_pdf
 
 router = APIRouter(prefix="/reports", tags=["reports"])
@@ -214,7 +215,9 @@ def _alerts(db: Session, filters: Filters) -> Report:
         select(Alert, employee, Site)
         .join(employee, employee.user_id == Alert.employee_id)
         .outerjoin(Site, Site.site_id == Alert.site_id)
-        .where(Alert.alert_status.in_([AlertStatus.MISSED, AlertStatus.FAILED]))
+        # Not filtered in SQL: a pending alert past its deadline is missed but
+        # the column still says pending, so the rows are filtered below on the
+        # derived status instead.
     )
     if filters.employee_id:
         stmt = stmt.where(Alert.employee_id == filters.employee_id)
@@ -228,21 +231,27 @@ def _alerts(db: Session, filters: Filters) -> Report:
     def verdict(value: bool | None) -> str:
         return DASH if value is None else ("Pass" if value else "Fail")
 
+    rows = []
+    for alert, emp, site in db.execute(stmt.order_by(Alert.scheduled_time.desc())).all():
+        status = effective_alert_status(
+            alert.alert_status, alert.response_deadline, alert.response_time
+        )
+        if status not in (AlertStatus.MISSED, AlertStatus.FAILED):
+            continue
+        rows.append([
+            alert.alert_code or DASH, emp.name if emp else DASH,
+            site.site_name if site else DASH,
+            alert.scheduled_time.strftime("%Y-%m-%d %H:%M") if alert.scheduled_time else DASH,
+            alert.response_time.strftime("%H:%M") if alert.response_time else "No response",
+            verdict(alert.location_verified), verdict(alert.face_verified),
+            verdict(alert.liveness_verified), status.value.title(),
+        ])
+
     return Report(
         key="alerts", title=REPORT_TITLES["alerts"],
         columns=["Alert", "Employee", "Site", "Scheduled", "Responded",
                  "Location", "Face", "Liveness", "Status"],
-        rows=[
-            [alert.alert_code or DASH, emp.name if emp else DASH,
-             site.site_name if site else DASH,
-             alert.scheduled_time.strftime("%Y-%m-%d %H:%M") if alert.scheduled_time else DASH,
-             alert.response_time.strftime("%H:%M") if alert.response_time else "No response",
-             verdict(alert.location_verified), verdict(alert.face_verified),
-             verdict(alert.liveness_verified), alert.alert_status.value.title()]
-            for alert, emp, site in db.execute(
-                stmt.order_by(Alert.scheduled_time.desc())
-            ).all()
-        ],
+        rows=rows,
     )
 
 

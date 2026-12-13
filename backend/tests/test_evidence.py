@@ -279,13 +279,34 @@ def test_alert_cannot_be_answered_twice(
 
 
 def test_employee_cannot_answer_someone_elses_alert(client, admin_headers, employee_headers):
-    """The seeded pending alert belongs to EMP008, not EMP001."""
-    pending = [
-        a for a in client.get("/alerts", headers=admin_headers).json()
-        if a["status"] == "pending" and a["employeeCode"] != "EMP001"
-    ]
-    assert pending, "seed should contain a pending alert for another employee"
-    assert _respond(client, employee_headers, pending[0]["id"], ALI_FRAME).status_code == 404
+    """Answering as EMP001 an alert addressed to someone else must 404.
+
+    The alert is created here rather than taken from the seed: a seeded
+    "pending" alert only stays pending until its deadline passes, so this test
+    used to depend on having reseeded recently.
+    """
+    import datetime as dt
+
+    other = next(
+        e for e in client.get("/employees", headers=admin_headers).json()
+        if e["employeeCode"] != "EMP001"
+    )
+    now = dt.datetime.now(dt.timezone.utc)
+    created = client.post(
+        "/alerts",
+        headers=admin_headers,
+        json={
+            "employeeId": other["id"],
+            "alertType": "session",
+            "scheduledTime": now.isoformat(),
+            "responseDeadline": (now + dt.timedelta(minutes=30)).isoformat(),
+        },
+    )
+    assert created.status_code == 201, created.text
+
+    assert _respond(
+        client, employee_headers, created.json()["id"], ALI_FRAME
+    ).status_code == 404
 
 
 def test_missed_alert_has_no_picture(client, admin_headers):

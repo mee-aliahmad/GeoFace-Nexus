@@ -19,6 +19,7 @@ from app.models.operations import Alert, AlertResponse
 from app.models.site import Site
 from app.models.user import EmployeeProfile, User
 from app.api.responses import evidence_response
+from app.services.alert_status import effective_alert_status
 from app.schemas.attendance import AttendanceDetail, AttendanceOut, MarkOut, TimelineEvent
 
 router = APIRouter(prefix="/attendance", tags=["attendance"])
@@ -78,8 +79,21 @@ def _fold(rows) -> dict[tuple, AttendanceDetail]:
 
     The table stores one row per mark (check-in, check-out) but the monitoring
     screen shows one row per day with both times on it.
+
+    A day is a *sequence*, not one pair. An employee can legitimately check out
+    and check back in on the same shift, and marks arrive in time order, so:
+
+    * the first VERIFIED check-in is the arrival time and does not move
+    * a later verified check-in CLEARS the check-out — they are back on shift
+    * only verified marks count; a failed attempt is an attempt, not an event
+
+    Treating it as a single pair produced a check-out timestamped before the
+    check-in, which read as "not checked in" on the employee's dashboard and
+    wrapped the negative duration into a ~23.7 hour shift.
     """
     grouped: dict[tuple, AttendanceDetail] = {}
+    # Bookkeeping the response model has no place for.
+    seen_verified_check_in: set[tuple] = set()
 
     for att, employee, profile, site, verification, liveness in rows:
         day = att.mark_time.date()
@@ -106,9 +120,10 @@ def _fold(rows) -> dict[tuple, AttendanceDetail]:
         verified = att.verification_status == VerificationStatus.VERIFIED
 
         if att.mark_type == MarkType.CHECK_IN:
+            first_verified = verified and key not in seen_verified_check_in
             # A successful retry defines the day; without this a failed earlier
             # attempt would leave the record looking absent.
-            if verified or record.check_in_time is None:
+            if first_verified or record.check_in_time is None:
                 record.check_in_time = _hhmm(att.mark_time)
                 record.id = att.attendance_id
                 record.status = att.attendance_status
@@ -122,7 +137,15 @@ def _fold(rows) -> dict[tuple, AttendanceDetail]:
                     liveness.liveness_result if liveness else verified
                 )
                 record.match_score = verification.match_score if verification else None
-        else:
+            if verified:
+                seen_verified_check_in.add(key)
+                # Back on shift, so any earlier check-out no longer ends the day.
+                record.check_out_time = None
+                record.total_hours = None
+                if record.status == AttendanceStatus.COMPLETED:
+                    record.status = att.attendance_status
+        elif verified:
+            # Failed check-outs do not end a shift.
             record.check_out_time = _hhmm(att.mark_time)
 
         if record.check_in_time and record.check_out_time:
@@ -231,13 +254,15 @@ def get_attendance(
         raise HTTPException(status_code=404, detail="Attendance record not found")
 
     record.timeline = _build_timeline(db, rows, key)
-    record.missed_alerts = len(
-        db.scalars(
-            select(Alert.alert_id).where(
-                Alert.shift_id == anchor.shift_id,
-                Alert.alert_status == AlertStatus.MISSED,
-            )
-        ).all()
+    # Counted on the derived status, not the column: an alert that was never
+    # answered still reads PENDING in the database, so a SQL count on
+    # alert_status under-reported every unanswered alert as not missed.
+    record.missed_alerts = sum(
+        1
+        for alert in db.scalars(select(Alert).where(Alert.shift_id == anchor.shift_id)).all()
+        if effective_alert_status(
+            alert.alert_status, alert.response_deadline, alert.response_time
+        ) == AlertStatus.MISSED
     ) if anchor.shift_id else 0
     return record
 
@@ -318,7 +343,12 @@ def _build_timeline(db: Session, rows, key) -> list[TimelineEvent]:
             select(Alert).where(Alert.shift_id == shift_id).order_by(Alert.scheduled_time)
         ).all()
         for index, alert in enumerate(alerts, start=1):
-            answered = alert.alert_status == AlertStatus.VERIFIED
+            # Same derived status the alerts list shows, so the timeline cannot
+            # call an alert "awaiting response" hours after its deadline.
+            alert_status = effective_alert_status(
+                alert.alert_status, alert.response_deadline, alert.response_time
+            )
+            answered = alert_status == AlertStatus.VERIFIED
             when = alert.response_time or alert.scheduled_time or alert.alert_time
             if answered and alert.response_time and alert.scheduled_time:
                 seconds = int((alert.response_time - alert.scheduled_time).total_seconds())
@@ -326,9 +356,9 @@ def _build_timeline(db: Session, rows, key) -> list[TimelineEvent]:
                     f"Alert sent — responded in {seconds // 60} min "
                     f"{seconds % 60:02d} sec · all verifications passed"
                 )
-            elif alert.alert_status == AlertStatus.MISSED:
+            elif alert_status == AlertStatus.MISSED:
                 detail = "Alert sent — no response within the deadline"
-            elif alert.alert_status == AlertStatus.FAILED:
+            elif alert_status == AlertStatus.FAILED:
                 detail = "Alert sent — responded but verification failed"
             else:
                 detail = "Alert sent — awaiting response"
@@ -346,7 +376,7 @@ def _build_timeline(db: Session, rows, key) -> list[TimelineEvent]:
                 when,
                 TimelineEvent(
                     time=_ampm(when),
-                    event=f"Session Alert #{index} — {alert.alert_status.value.title()}",
+                    event=f"Session Alert #{index} — {alert_status.value.title()}",
                     detail=detail,
                     ok=answered,
                     has_picture=response is not None,

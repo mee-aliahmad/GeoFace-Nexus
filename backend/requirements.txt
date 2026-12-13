@@ -16,3 +16,14 @@ python-multipart
 
 # zoneinfo has no system tz database on Windows; APP_TIMEZONE needs this.
 tzdata
+
+# Test runner. Listed here rather than in a separate dev file because the suite
+# runs against the configured database and is part of verifying a new install.
+pytest
+httpx
+
+# Face recognition: RetinaFace/SCRFD detect + ArcFace embed + MiniFASNet
+# anti-spoof, all ONNX. onnxruntime comes from the [cpu] extra — installing
+# bare `uniface` leaves it unimportable. DeepFace is not an option here:
+# TensorFlow publishes no cp314 wheels.
+uniface[cpu]

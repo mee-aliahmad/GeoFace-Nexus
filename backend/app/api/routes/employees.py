@@ -171,10 +171,15 @@ def update_employee(
             setattr(profile, column, data[field])
     if "status" in data:
         user.status = data["status"]
+    if data.get("password"):
+        user.password_hash = hash_password(data["password"])
 
     record_audit(
         db, admin, AuditAction.EMPLOYEE_UPDATED, "employees", user.name, "employee",
-        f"Updated employee {profile.employee_code}",
+        # Recorded separately: a password reset by an administrator is exactly
+        # the kind of change an audit trail exists to show.
+        f"Updated employee {profile.employee_code}"
+        + (" (password reset)" if data.get("password") else ""),
     )
     db.commit()
     return _row_to_out(user, profile, enrolled)

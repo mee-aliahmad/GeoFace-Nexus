@@ -14,6 +14,27 @@ from app.seed import ADMIN_EMAIL, ADMIN_PASSWORD, EMPLOYEE_PASSWORD
 
 
 @pytest.fixture(scope="session", autouse=True)
+def _stub_face_engine():
+    """Keep the suite on the deterministic engine.
+
+    These tests assert on exact verdicts using synthetic frames that contain no
+    face at all, so a real model would (correctly) reject every one of them.
+    UniFace is covered separately by tests/test_uniface_integration.py, which
+    needs real photographs and skips without them.
+    """
+    from app.core.config import get_settings
+    from app.services import face
+
+    settings = get_settings()
+    previous = settings.FACE_ENGINE
+    settings.FACE_ENGINE = "stub"
+    face.get_face_engine.cache_clear()
+    yield
+    settings.FACE_ENGINE = previous
+    face.get_face_engine.cache_clear()
+
+
+@pytest.fixture(scope="session", autouse=True)
 def _local_storage(tmp_path_factory):
     """Keep captures on disk for the duration of the suite.
 
@@ -32,6 +53,34 @@ def _local_storage(tmp_path_factory):
     yield
     settings.STORAGE_BACKEND = previous
     storage.reset_evidence_store()
+
+
+@pytest.fixture(scope="session", autouse=True)
+def _purge_employees_created_here():
+    """Delete the throwaway employees these tests create.
+
+    The suite runs against the real database and several tests provision an
+    employee each. Without this they accumulate: 150 "New Hire" accounts had
+    built up, each with a face template, cluttering the admin screens and the
+    regeneration script's output.
+
+    Scoped by user id captured before and after, so it only ever removes rows
+    this session created — never anything that was already there. Children
+    cascade from the user row.
+    """
+    from sqlalchemy import delete, select
+
+    from app.db.session import SessionLocal
+    from app.models.user import User
+
+    with SessionLocal() as db:
+        before = set(db.scalars(select(User.user_id)).all())
+    yield
+    with SessionLocal() as db:
+        created = set(db.scalars(select(User.user_id)).all()) - before
+        if created:
+            db.execute(delete(User).where(User.user_id.in_(created)))
+            db.commit()
 
 
 @pytest.fixture(scope="session")

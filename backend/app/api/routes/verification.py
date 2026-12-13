@@ -31,6 +31,7 @@ from app.models.site import Site
 from app.models.user import User
 from app.schemas.base import APIModel
 from app.services.face import FaceError, get_face_engine
+from app.services.attendance_state import rejection_reason
 from app.services.storage import StorageError, get_evidence_store, store_frame
 from app.services.verify import run_checks
 
@@ -164,11 +165,22 @@ def check_in(
         raise HTTPException(status_code=422, detail="context.siteId does not resolve to a site")
     shift = db.get(Shift, uuid.UUID(str(ctx["shiftId"]))) if ctx.get("shiftId") else None
 
-    # Read the frame before any gate. A rejected attempt is the one an admin
-    # most wants to look at, so the image is kept even when the check fails.
-    image = frame.file.read()
-
     now = datetime.now(timezone.utc)
+
+    # Is this mark even a legal next step? Checked before anything is written,
+    # because mark_type is a client-supplied form field: without this the app
+    # could check out of a shift it never checked into, or check in twice and
+    # overwrite the day's real start time.
+    refusal = rejection_reason(
+        db, user.user_id, mark_type, now, shift.shift_id if shift else None
+    )
+    if refusal:
+        raise HTTPException(status_code=409, detail=refusal)
+
+    # Read the frame after that gate but before the verification ones. A
+    # rejected verification is the attempt an admin most wants to look at, so
+    # the image is kept even when the checks fail.
+    image = frame.file.read()
     attendance = Attendance(
         employee_id=user.user_id,
         shift_id=shift.shift_id if shift else None,

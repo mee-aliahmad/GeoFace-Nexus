@@ -16,7 +16,13 @@ export default function CheckOutPage() {
   const employeeId = user?.id ?? '';
   const activeShift = useShiftStore((s) => s.getActiveShift)(employeeId);
   const record = useAttendanceStore((s) => s.getTodayRecord)(employeeId);
-  const site = useSiteStore((s) => (activeShift ? s.getById(activeShift.siteId) : undefined));
+  const checkedIn = useAttendanceStore((s) => s.isCheckedIn)(employeeId);
+  // A shift stops being "active" the moment the clock passes its end time, but
+  // an open check-in outlives it. Falling back to the record's own site means
+  // someone who forgot to check out can still close the day — previously the
+  // screen refused, and their attendance stayed open forever with no way back.
+  const siteId = activeShift?.siteId ?? record?.siteId;
+  const site = useSiteStore((s) => (siteId ? s.getById(siteId) : undefined));
   const { position } = useGeolocation(true);
 
   const fence = site && position
@@ -24,9 +30,9 @@ export default function CheckOutPage() {
     : null;
   const inside = fence?.inside ?? false;
 
-  if (!activeShift) {
+  if (!activeShift && !checkedIn) {
     return (
-      <div className="h-screen flex flex-col items-center justify-center px-6 text-center">
+      <div className="flex-1 min-h-0 flex flex-col items-center justify-center px-6 text-center">
         <Clock className="w-16 h-16 text-muted-foreground mb-4" />
         <h2 className="text-xl font-bold text-foreground mb-2">No Active Shift</h2>
         <p className="text-sm text-muted-foreground mb-6">There is nothing to check out of right now</p>
@@ -37,33 +43,69 @@ export default function CheckOutPage() {
     );
   }
 
-  const minutesLeft = minutesUntilShiftEnd(activeShift.date, activeShift.endTime);
+  const siteName = activeShift?.siteName ?? site?.name ?? 'your site';
+  const minutesLeft = activeShift
+    ? minutesUntilShiftEnd(activeShift.date, activeShift.endTime)
+    : null;
   const endingSoon = minutesLeft !== null && minutesLeft <= 15;
-  const overdue = minutesLeft !== null && minutesLeft < 0;
+  // Either the shift is past its end time, or it has ended entirely and the
+  // employee is still checked in.
+  const overdue = (minutesLeft !== null && minutesLeft < 0) || (!activeShift && checkedIn);
+
+  // Elapsed time since check-in, from the recorded "HH:MM".
+  const workedMinutes = (() => {
+    if (!record?.checkInTime) return null;
+    const [h, m] = record.checkInTime.split(':').map(Number);
+    if (Number.isNaN(h) || Number.isNaN(m)) return null;
+    const now = new Date();
+    const elapsed = (now.getHours() * 60 + now.getMinutes()) - (h * 60 + m);
+    return elapsed < 0 ? elapsed + 24 * 60 : elapsed;
+  })();
+  const workedSoFar = workedMinutes === null
+    ? null
+    : `${Math.floor(workedMinutes / 60)}h ${workedMinutes % 60}m`;
+  // Not a block — leaving early is legitimate and the server records the real
+  // times either way. This exists so an accidental check-out seconds after
+  // checking in is obvious before it is confirmed.
+  const suspiciouslyShort = workedMinutes !== null && workedMinutes < 5;
 
   return (
-    <div className="h-screen w-full bg-background flex flex-col">
+    <div className="flex-1 min-h-0 w-full bg-background flex flex-col">
       <div className="bg-gradient-to-br from-primary to-primary/90 p-6 pb-12">
         <div className="text-center text-white space-y-2">
-          <h1 className="text-2xl font-bold">Shift In Progress</h1>
-          <p className="text-white/80">Check out when your shift ends</p>
+          {/* The heading followed the banner into contradiction: it read
+              "Shift In Progress / Check out when your shift ends" directly
+              above "Your shift has ended". */}
+          <h1 className="text-2xl font-bold">
+            {overdue ? 'Shift Ended' : 'Shift In Progress'}
+          </h1>
+          <p className="text-white/80">
+            {overdue ? 'Check out to close your shift' : 'Check out when your shift ends'}
+          </p>
         </div>
       </div>
 
-      <div className="flex-1 px-6 -mt-6 pb-24 overflow-y-auto">
+      <div className="flex-1 min-h-0 px-6 -mt-6 pb-6 overflow-y-auto">
         {(endingSoon || overdue) && (
-          <div className={`rounded-2xl border-2 p-4 mb-4 ${overdue ? 'bg-danger/5 border-danger/20' : 'bg-warning/5 border-warning/20'}`}>
-            <div className="flex items-start gap-3">
-              <AlertTriangle className={`w-5 h-5 mt-0.5 ${overdue ? 'text-danger' : 'text-warning'}`} />
-              <div>
-                <h3 className={`font-bold text-sm ${overdue ? 'text-danger' : 'text-warning'}`}>
-                  {overdue ? 'Your shift has ended' : 'Your shift ends soon'}
-                </h3>
-                <p className="text-xs text-foreground mt-0.5">
-                  {overdue
-                    ? `Ended ${Math.abs(minutesLeft!)} minutes ago. Please check out now.`
-                    : `${minutesLeft} minutes remaining. Check out before you leave the site.`}
-                </p>
+          // Opaque wrapper. This card sits in the -mt-6 overlap with the header,
+          // and a 5%-opacity tint on its own let the blue gradient show straight
+          // through it. The tint now composites over solid card colour instead.
+          <div className="rounded-2xl bg-card shadow-sm mb-4">
+            <div className={`rounded-2xl border-2 p-4 ${overdue ? 'bg-danger/5 border-danger/20' : 'bg-warning/5 border-warning/20'}`}>
+              <div className="flex items-start gap-3">
+                <AlertTriangle className={`w-5 h-5 mt-0.5 flex-shrink-0 ${overdue ? 'text-danger' : 'text-warning'}`} />
+                <div>
+                  <h3 className={`font-bold text-sm ${overdue ? 'text-danger' : 'text-warning'}`}>
+                    {overdue ? 'Your shift has ended' : 'Your shift ends soon'}
+                  </h3>
+                  <p className="text-xs text-foreground mt-0.5">
+                    {!overdue
+                      ? `${minutesLeft} minutes remaining. Check out before you leave the site.`
+                      : minutesLeft !== null
+                        ? `Ended ${Math.abs(minutesLeft)} minutes ago. Please check out now.`
+                        : 'Your shift is over but you are still checked in. Check out to close it.'}
+                  </p>
+                </div>
               </div>
             </div>
           </div>
@@ -75,16 +117,18 @@ export default function CheckOutPage() {
             <span className="text-sm font-semibold text-secondary">Checked in at {record?.checkInTime ?? '--:--'}</span>
           </div>
 
-          <h2 className="text-xl font-bold text-foreground mb-1">{activeShift.siteName}</h2>
+          <h2 className="text-xl font-bold text-foreground mb-1">{siteName}</h2>
           <p className="text-sm text-muted-foreground mb-4">{site?.address ?? ''}</p>
 
           <div className="grid grid-cols-2 gap-3">
             <div className="bg-muted/50 rounded-lg p-3">
               <div className="flex items-center gap-2 mb-1">
                 <Clock className="w-4 h-4 text-muted-foreground" />
-                <span className="text-xs text-muted-foreground">Shift Ends</span>
+                <span className="text-xs text-muted-foreground">Worked so far</span>
               </div>
-              <p className="font-bold text-foreground">{activeShift.endTime}</p>
+              {/* Shown because checking out is two taps from checking in, and
+                  without it a one-minute shift looks the same as a full one. */}
+              <p className="font-bold text-foreground">{workedSoFar ?? '--'}</p>
             </div>
             <div className="bg-muted/50 rounded-lg p-3">
               <div className="flex items-center gap-2 mb-1">
@@ -117,6 +161,15 @@ export default function CheckOutPage() {
       </div>
 
       <div className="p-6 border-t border-border bg-card">
+        {suspiciouslyShort && (
+          <div className="mb-3 rounded-xl border border-warning/30 bg-warning/5 p-3 flex items-start gap-2">
+            <AlertTriangle className="w-4 h-4 text-warning mt-0.5 flex-shrink-0" />
+            <p className="text-xs text-foreground">
+              You checked in {workedSoFar} ago. Checking out now ends your shift
+              and records that as your total time.
+            </p>
+          </div>
+        )}
         <button
           onClick={() => navigate('/check-out/verify')}
           disabled={!inside}

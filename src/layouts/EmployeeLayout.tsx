@@ -15,7 +15,13 @@ export function EmployeeLayout() {
   const location = useLocation();
   const navigate = useNavigate();
   const hydrated = useHydrateStores();
-  const hideNav = ['/login', '/check-in/verify', '/check-in/result'].some((p) => location.pathname.startsWith(p)) || location.pathname.match(/\/alerts\/.*\/verify/);
+  // Full-screen flows with no way back until they finish. `/check-out/verify`
+  // and `/setup-photo` were missing, so the camera screens kept a bottom nav
+  // that check-in's equivalent hides — and on enrolment it offered a way out of
+  // a screen the route guard immediately bounces you back to.
+  const fullScreen = ['/login', '/setup-photo', '/check-in/verify', '/check-out/verify'];
+  const hideNav = fullScreen.some((p) => location.pathname.startsWith(p))
+    || /\/alerts\/.*\/verify/.test(location.pathname);
 
   // Hold until the stores have loaded — see useHydrateStores.
   if (!hydrated) return <LoadingScreen message="Loading your shifts..." />;
@@ -23,7 +29,12 @@ export function EmployeeLayout() {
   return (
     <div className="min-h-screen bg-background flex justify-center">
       <div className="w-full max-w-[430px] relative flex flex-col min-h-screen">
-        <main className="flex-1">
+        {/* flex column with min-h-0 so a page can claim the space between the
+            header and the nav with `flex-1` instead of guessing at 100vh.
+            A page sized h-screen here made the document taller than the
+            viewport by exactly the nav's height, which left a fixed footer
+            button floating in a gap and scrolling with the page. */}
+        <main className="flex-1 flex flex-col min-h-0">
           <Outlet />
         </main>
         {/* z-[900] on the nav: above Leaflet's map panes (400) so the map can

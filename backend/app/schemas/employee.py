@@ -47,6 +47,10 @@ class EmployeeUpdate(APIModel):
 
     name: str | None = Field(default=None, min_length=1, max_length=255)
     email: EmailStr | None = None
+    # Omit to leave the password alone. This field was previously missing while
+    # the admin form sent it, so Pydantic dropped it, the request returned 200,
+    # and the password silently never changed.
+    password: str | None = Field(default=None, min_length=8, max_length=72)
     phone: str | None = None
     designation: str | None = None
     department: str | None = None

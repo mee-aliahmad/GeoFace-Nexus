@@ -7,8 +7,19 @@
  * than throwing, so store methods keep the shape the pages already handle.
  */
 
+/**
+ * Where the API lives.
+ *
+ * In dev this is empty, so requests go to the dev server's own origin and Vite
+ * proxies them to the backend (see `server.proxy` in vite.config.ts). That
+ * single origin is what makes device testing possible: camera and geolocation
+ * need https, and an https page cannot call an http API.
+ *
+ * Set VITE_API_URL to override — needed for a production build, where there is
+ * no dev server to proxy anything.
+ */
 const BASE_URL = (import.meta.env.VITE_API_URL as string | undefined)?.replace(/\/$/, '')
-  ?? 'http://127.0.0.1:8000';
+  ?? (import.meta.env.DEV ? '' : 'http://127.0.0.1:8000');
 
 /** Where the JWT lives. Read directly rather than importing authStore, which
  *  would create a cycle (authStore -> api -> authStore). */
