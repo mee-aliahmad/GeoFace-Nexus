@@ -24,7 +24,7 @@ function figmaAssetResolver() {
 const API_PATHS = [
   '/auth', '/employees', '/sites', '/shifts', '/attendance', '/alerts',
   '/leave', '/incidents', '/notifications', '/reports', '/audit-log',
-  '/admin', '/check-in', '/enroll', '/health',
+  '/admin', '/check-in', '/enroll', '/health', '/verification',
 ]
 
 const API_TARGET = process.env.VITE_PROXY_TARGET ?? 'http://127.0.0.1:8000'

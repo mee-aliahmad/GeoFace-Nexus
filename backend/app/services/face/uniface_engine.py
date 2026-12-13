@@ -18,7 +18,14 @@ import hashlib
 import logging
 import math
 
-from app.services.face.base import AntiSpoofResult, FaceEngine, FaceError, MatchResult
+from app.services.face.base import (
+    AntiSpoofResult,
+    DetectedFace,
+    FaceEngine,
+    FaceError,
+    HeadPoseAngles,
+    MatchResult,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -33,6 +40,8 @@ class UniFaceEngine(FaceEngine):
         detector_confidence: float,
         detector: str = "retinaface",
         recognizer: str = "arcface",
+        headpose_model: str | None = None,
+        detector_input_size: int = 640,
     ) -> None:
         # Imported here rather than at module scope so selecting a different
         # FACE_ENGINE does not pay for importing onnxruntime, opencv and numpy.
@@ -52,10 +61,30 @@ class UniFaceEngine(FaceEngine):
             detector, recognizer,
         )
         self._analyzer = FaceAnalyzer(
-            detector=create_detector(detector),
+            detector=create_detector(
+                detector, input_size=(detector_input_size, detector_input_size)
+            ),
             recognizer=create_recognizer(recognizer),
         )
         self._spoofer = MiniFASNet()
+
+        # Head pose is loaded only when POSE_SOURCE=headpose. A failure here is
+        # fatal like any other model: the caller asked for this pose source, and
+        # quietly switching to landmarks would change what "turn left" means.
+        self._headpose = None
+        if headpose_model:
+            from uniface.constants import HeadPoseWeights
+            from uniface.headpose import HeadPose
+
+            try:
+                weights = HeadPoseWeights[headpose_model.upper()]
+            except KeyError:
+                raise ValueError(
+                    f"Unknown HEADPOSE_MODEL={headpose_model!r}. Expected one of: "
+                    + ", ".join(w.name.lower() for w in HeadPoseWeights)
+                ) from None
+            logger.info("Loading UniFace head-pose model %s", weights.value)
+            self._headpose = HeadPose(model_name=weights)
 
         # Detection is the expensive step and the pipeline asks for the same
         # frame twice — antispoof() then embed(). A one-entry memo keyed on the
@@ -172,3 +201,64 @@ class UniFaceEngine(FaceEngine):
             distance=distance,
             threshold=self.match_threshold,
         )
+
+    # ─── burst API ────────────────────────────────────────────────────
+    def decode(self, image_bytes: bytes):
+        return self._decode(image_bytes)
+
+    def detect(self, image) -> list[DetectedFace]:
+        """Detection only — no embedding. FaceAnalyzer.analyze() would embed
+        every face in every frame, which a 50-frame burst cannot afford."""
+        try:
+            faces = self._analyzer.detector.detect(image)
+        except Exception as exc:  # model/runtime failure
+            raise FaceError(f"Face detection could not run: {exc}") from None
+        out = []
+        for f in sorted(faces, key=lambda f: float(f.confidence), reverse=True):
+            x1, y1, x2, y2 = (float(v) for v in f.bbox[:4])
+            out.append(DetectedFace(
+                bbox=(x1, y1, x2, y2),
+                confidence=float(f.confidence),
+                landmarks=tuple((float(x), float(y)) for x, y in f.landmarks[:5]),
+                native=f,
+            ))
+        return out
+
+    def pose(self, image, face: DetectedFace) -> HeadPoseAngles:
+        if self._headpose is None:
+            raise FaceError("No head-pose model loaded (POSE_SOURCE is not headpose)")
+        h, w = image.shape[:2]
+        x1, y1, x2, y2 = face.bbox
+        # The detector's bbox, clipped to the frame — the same crop uniface's
+        # own HeadPose example uses.
+        x1, y1 = max(0, int(x1)), max(0, int(y1))
+        x2, y2 = min(w, int(x2)), min(h, int(y2))
+        if x2 - x1 < 8 or y2 - y1 < 8:
+            raise FaceError("Face crop too small for head-pose estimation")
+        try:
+            result = self._headpose.estimate(image[y1:y2, x1:x2])
+        except Exception as exc:
+            raise FaceError(f"Head-pose estimation could not run: {exc}") from None
+        return HeadPoseAngles(yaw=float(result.yaw), pitch=float(result.pitch))
+
+    def embed_face(self, image, face: DetectedFace) -> list[float]:
+        recognizer = self._analyzer.recognizer
+        try:
+            embedding = recognizer.get_normalized_embedding(
+                image, self._np.asarray(face.landmarks, dtype=self._np.float32)
+            )
+        except Exception as exc:
+            raise FaceError(f"Face embedding could not run: {exc}") from None
+        vector = [float(v) for v in self._np.asarray(embedding).ravel()]
+        if not vector or not any(vector):
+            raise FaceError("Face produced an empty embedding")
+        return vector
+
+    def antispoof_face(self, image, face: DetectedFace) -> AntiSpoofResult:
+        try:
+            result = self._spoofer.predict(image, list(face.bbox))
+        except Exception as exc:
+            raise FaceError(f"Anti-spoof check could not run: {exc}") from None
+        score = float(result.confidence)
+        is_real = bool(result.is_real) and score >= self.spoof_threshold
+        return AntiSpoofResult(is_real=is_real, score=score)

@@ -1,8 +1,10 @@
-"""Check-in and enrolment — the core loop (doc §3.1, §7.1).
+"""Liveness challenges, check-in and enrolment — the core loop (doc §3.1, §7.1).
 
-The server verdict is authoritative. `livenessPassed` from the client is
-recorded but never trusted: the passive anti-spoof re-runs here on the frame
-that actually arrived.
+The server verdict is authoritative. Every mark and every enrolment starts
+with POST /verification/challenge, which issues random head movements bound to
+a one-time nonce; the phone then uploads a burst of frames and the server
+checks — on those frames — that the movements happened, by one continuous,
+live, (for marks) enrolled face. See app/services/liveness.py.
 """
 
 import json
@@ -14,6 +16,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.api.deps import get_current_user, require_employee
+from app.api.frames import read_burst
 from app.core.config import get_settings
 from app.core.crypto import encrypt_embedding
 from app.db.session import get_db
@@ -23,17 +26,19 @@ from app.models.attendance import (
     AttendanceEvidence,
     FaceTemplate,
     FaceVerification,
-    LivenessCheck,
 )
-from app.models.enums import AttendanceStatus, MarkType, Role, VerificationStatus
+from app.models.enums import AttendanceStatus, AuditAction, MarkType, Role, VerificationStatus
+from app.models.operations import Alert
 from app.models.shift import Shift
 from app.models.site import Site
 from app.models.user import User
 from app.schemas.base import APIModel
-from app.services.face import FaceError, get_face_engine
+from app.schemas.liveness import ChallengeOut, ChallengeRequest, LivenessFailure
 from app.services.attendance_state import rejection_reason
+from app.services.audit import record_audit
+from app.services.liveness import ChallengeRateLimited, issue_challenge
 from app.services.storage import StorageError, get_evidence_store, store_frame
-from app.services.verify import run_checks
+from app.services.verify import liveness_record, run_checks, run_enrolment_checks
 
 router = APIRouter(tags=["verification"])
 
@@ -44,6 +49,11 @@ class CheckInResponse(APIModel):
     match_score: float | None = None
     attendance_id: uuid.UUID | None = None
     reason: str | None = None
+    # Machine-readable: challenge_expired, wrong_movement, spoof_detected, ...
+    # (see app/services/liveness.py and verify.py). None when verified.
+    failure_reason: str | None = None
+    expected_steps: list[str] | None = None
+    observed_sequence: list[str] | None = None
 
 
 class EnrollResponse(APIModel):
@@ -61,10 +71,63 @@ def _parse_json_field(raw: str, field: str) -> dict:
         raise HTTPException(status_code=422, detail=f"{field} must be a JSON object") from None
 
 
+@router.post("/verification/challenge", response_model=ChallengeOut,
+             status_code=status.HTTP_201_CREATED,
+             summary="Issue a one-time liveness challenge (random head movements)")
+def create_challenge(
+    body: ChallengeRequest,
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
+) -> ChallengeOut:
+    """Employees ask for their own marks, alert answers and first enrolment.
+
+    Admins may ask only for an enrolment, on behalf of a named employee (the
+    admin face-enrol screen). Asking again supersedes the previous unused
+    challenge; asking faster than CHALLENGE_MIN_INTERVAL_SECONDS is a 429.
+    """
+    related_id = None
+    if user.role == Role.ADMIN:
+        if body.purpose != "enrolment" or body.employee_id is None:
+            raise HTTPException(
+                status_code=403,
+                detail="Admins may only request an enrolment challenge for an employee",
+            )
+        target = db.get(User, body.employee_id)
+        if target is None or target.role != Role.EMPLOYEE:
+            raise HTTPException(status_code=404, detail="Employee not found")
+        related_id = target.user_id
+    elif body.purpose == "alert_response":
+        if body.alert_id is None:
+            raise HTTPException(status_code=422, detail="alertId is required for alert_response")
+        alert = db.get(Alert, body.alert_id)
+        if alert is None or alert.employee_id != user.user_id:
+            raise HTTPException(status_code=404, detail="Alert not found")
+        related_id = alert.alert_id
+    elif body.purpose == "enrolment":
+        related_id = user.user_id
+
+    try:
+        challenge = issue_challenge(
+            db, user_id=user.user_id, purpose=body.purpose, related_id=related_id
+        )
+    except ChallengeRateLimited as exc:
+        raise HTTPException(
+            status_code=429,
+            detail=f"Too many challenge requests. Retry in {exc.retry_after}s.",
+            headers={"Retry-After": str(exc.retry_after)},
+        ) from None
+    db.commit()
+    return ChallengeOut(
+        nonce=challenge.nonce, steps=challenge.steps, expires_at=challenge.expires_at
+    )
+
+
 @router.post("/enroll", response_model=EnrollResponse, status_code=status.HTTP_201_CREATED,
-             summary="Enrol face template from captured frames")
+             summary="Enrol a face template from a liveness-challenge burst",
+             responses={422: {"model": LivenessFailure}})
 def enroll(
-    frames: list[UploadFile] = File(..., description="Face frames, 3 angles"),
+    frames: list[UploadFile] = File(..., description="Challenge burst, JPEG frames"),
+    nonce: str = Form(..., description="From POST /verification/challenge (purpose enrolment)"),
     employee_id: uuid.UUID | None = Form(default=None),
     db: Session = Depends(get_db),
     user: User = Depends(get_current_user),
@@ -75,8 +138,6 @@ def enroll(
     target = db.get(User, target_id)
     if target is None or target.role != Role.EMPLOYEE:
         raise HTTPException(status_code=404, detail="Employee not found")
-    if not frames:
-        raise HTTPException(status_code=422, detail="At least one frame is required")
 
     existing = db.scalar(select(FaceTemplate).where(FaceTemplate.employee_id == target_id))
     # Enrolment is the root of trust for every later face check, so an employee
@@ -89,26 +150,26 @@ def enroll(
             detail="A face is already enrolled. Ask an administrator to re-enrol you.",
         )
 
-    engine = get_face_engine()
-    embeddings = []
-    reference: tuple[bytes, str | None] | None = None
-    for frame in frames:
-        data = frame.file.read()
-        try:
-            embeddings.append(engine.embed(data))
-        except FaceError as exc:
-            raise HTTPException(status_code=422, detail=f"Unusable frame: {exc}") from None
-        # Keep the first usable angle as the reference photo, so an admin
-        # reviewing a capture has something to compare it against.
-        if reference is None:
-            reference = (data, frame.content_type)
-
-    # Average the per-angle embeddings into one template, then re-normalise so
-    # cosine distance stays comparable with a single-frame embedding.
-    dims = len(embeddings[0])
-    mean = [sum(e[i] for e in embeddings) / len(embeddings) for i in range(dims)]
-    norm = sum(v * v for v in mean) ** 0.5 or 1.0
-    template = [v / norm for v in mean]
+    burst = read_burst(frames)
+    # The same challenge, pose, continuity and anti-spoof checks a check-in
+    # gets. With no template to match yet, the frontal frames must instead all
+    # match each other, so a burst stitched from two people is refused.
+    outcome = run_enrolment_checks(
+        db, actor=user, target_id=target_id, frames=burst, nonce=nonce
+    )
+    if not outcome.passed:
+        # Commit first: the nonce is spent and the failure is audited even
+        # though the request is refused.
+        db.commit()
+        raise HTTPException(
+            status_code=422,
+            detail=LivenessFailure(
+                failure_reason=outcome.failure_reason or "verification_failed",
+                message=outcome.reason,
+                expected_steps=outcome.expected_steps,
+                observed_sequence=outcome.observed_sequence,
+            ).model_dump(by_alias=True),
+        )
 
     # Re-enrolment replaces the previous template rather than accumulating.
     for old in db.scalars(select(FaceTemplate).where(FaceTemplate.employee_id == target_id)):
@@ -118,12 +179,10 @@ def enroll(
     # should not be marked absent for one. Enrolment is the opposite: the
     # reference photo is the point of the screen, and a template with no photo
     # leaves an admin unable to ever check who was enrolled.
+    reference = burst[outcome.evidence_index]
     try:
-        reference_key = (
-            get_evidence_store().save(
-                reference[0], kind="enrolled", content_type=reference[1]
-            )
-            if reference else None
+        reference_key = get_evidence_store().save(
+            reference, kind="enrolled", content_type="image/jpeg"
         )
     except StorageError as exc:
         raise HTTPException(
@@ -132,24 +191,31 @@ def enroll(
 
     db.add(FaceTemplate(
         employee_id=target_id,
-        template_data=encrypt_embedding(template),
+        template_data=encrypt_embedding(outcome.template),
         enrolled_image_url=reference_key,
     ))
+    record_audit(
+        db, user, AuditAction.FACE_ENROLLED, "verification",
+        target_entity=str(target_id), target_entity_type="user",
+        description=(
+            "Face enrolled" + (" by an administrator" if user.role == Role.ADMIN else "")
+            + f" (challenge {', '.join(outcome.expected_steps)})"
+        ),
+    )
     db.commit()
     return EnrollResponse(enrolled=True, employee_id=target_id)
 
 
 @router.post("/check-in", response_model=CheckInResponse, summary="Geofenced, face-verified mark")
 def check_in(
-    frame: UploadFile = File(...),
+    frames: list[UploadFile] = File(..., description="Challenge burst, JPEG frames"),
+    nonce: str = Form(..., description="From POST /verification/challenge"),
     location: str = Form(..., description='{"lat":..,"lng":..,"accuracy":..,"timestamp":..}'),
     context: str = Form(..., description='{"siteId":"..","shiftId":".."}'),
-    liveness_passed: bool = Form(default=False, alias="livenessPassed"),
     mark_type: MarkType = Form(default=MarkType.CHECK_IN),
     db: Session = Depends(get_db),
     user: User = Depends(require_employee),
 ) -> CheckInResponse:
-    settings = get_settings()
     loc = _parse_json_field(location, "location")
     ctx = _parse_json_field(context, "context")
 
@@ -177,10 +243,10 @@ def check_in(
     if refusal:
         raise HTTPException(status_code=409, detail=refusal)
 
-    # Read the frame after that gate but before the verification ones. A
-    # rejected verification is the attempt an admin most wants to look at, so
-    # the image is kept even when the checks fail.
-    image = frame.file.read()
+    # A malformed upload (too many frames, not JPEG, oversized) is refused
+    # outright; everything after this is a recorded attempt.
+    burst = read_burst(frames)
+
     attendance = Attendance(
         employee_id=user.user_id,
         shift_id=shift.shift_id if shift else None,
@@ -196,21 +262,6 @@ def check_in(
     db.add(attendance)
     db.flush()
 
-    # Evidence, recorded up front so it survives every early return below.
-    # location_proof holds the raw fix rather than the verdict: the verdict can
-    # be recomputed from it if a geofence radius is edited later.
-    evidence_key = store_frame(image, kind=mark_type.value, content_type=frame.content_type)
-    db.add(
-        AttendanceEvidence(
-            attendance_id=attendance.attendance_id,
-            image_url=evidence_key,
-            location_proof=json.dumps(
-                {"lat": device_lat, "lng": device_lng, "accuracy": accuracy}
-            ),
-            device_info=None,
-        )
-    )
-
     # Anti-tamper: device clock vs server clock (doc §9).
     skew = None
     device_time = None
@@ -220,6 +271,7 @@ def check_in(
             skew = int(abs((now - device_time).total_seconds()))
         except (TypeError, ValueError, OSError):
             device_time = None
+    settings = get_settings()
     db.add(
         AntiTamperCheck(
             attendance_id=attendance.attendance_id,
@@ -233,53 +285,69 @@ def check_in(
         )
     )
 
-    distance_m = 0.0
-
-    def finish(result: str, reason: str | None, score: float | None) -> CheckInResponse:
-        attendance.verification_status = (
-            VerificationStatus.VERIFIED if result == "verified" else VerificationStatus.FAILED
-        )
-        if result != "verified":
-            attendance.attendance_status = AttendanceStatus.ABSENT
-        db.commit()
-        return CheckInResponse(
-            status=result, distance_m=distance_m, match_score=score,
-            attendance_id=attendance.attendance_id, reason=reason,
-        )
-
-    if skew is not None and skew > settings.MAX_CLOCK_SKEW_SECONDS:
-        return finish("failed", f"Device clock differs from server by {skew}s", None)
-
     outcome = run_checks(
-        db, site=site, employee_id=user.user_id, image=image,
-        latitude=device_lat, longitude=device_lng, liveness_hint=liveness_passed,
+        db, actor=user, site=site, frames=burst, nonce=nonce,
+        purpose="check_out" if mark_type == MarkType.CHECK_OUT else "check_in",
+        latitude=device_lat, longitude=device_lng, clock_skew_seconds=skew,
     )
-    distance_m = outcome.distance_m
 
-    if outcome.location_verified is False:
-        return finish("outside_geofence", outcome.reason, None)
-
-    # Past the fence, so a face check ran and has a result worth recording.
-    verification = FaceVerification(
-        attendance_id=attendance.attendance_id,
-        captured_image_url=evidence_key,
-        match_score=outcome.match_score,
-        verification_result=(
-            VerificationStatus.VERIFIED if outcome.face_verified else VerificationStatus.FAILED
-        ),
+    # Evidence: ONE frame, the most frontal the analysis found (or the first,
+    # which the protocol requires to be frontal, if it stopped earlier). Kept
+    # even when the checks fail — a rejected attempt is the one an admin most
+    # wants to look at. location_proof holds the raw fix rather than the
+    # verdict, so it can be recomputed if a geofence radius is edited later.
+    evidence_key = store_frame(
+        burst[outcome.evidence_index], kind=mark_type.value, content_type="image/jpeg"
     )
-    db.add(verification)
-    db.flush()
     db.add(
-        LivenessCheck(
-            verification_id=verification.verification_id,
-            # The client's claim, kept for comparison against the server verdict.
-            blink_detected=liveness_passed,
-            movement_detected=liveness_passed,
-            liveness_result=bool(outcome.liveness_verified),
+        AttendanceEvidence(
+            attendance_id=attendance.attendance_id,
+            image_url=evidence_key,
+            location_proof=json.dumps(
+                {"lat": device_lat, "lng": device_lng, "accuracy": accuracy}
+            ),
+            device_info=None,
         )
     )
 
-    if not outcome.passed:
-        return finish("failed", outcome.reason, outcome.match_score)
-    return finish("verified", None, outcome.match_score)
+    # Past the fence with a burst analysed, so a face/liveness result exists
+    # worth recording — including the pose trace an admin needs to see why.
+    if outcome.burst is not None:
+        verification = FaceVerification(
+            attendance_id=attendance.attendance_id,
+            captured_image_url=evidence_key,
+            match_score=outcome.match_score,
+            verification_result=(
+                VerificationStatus.VERIFIED if outcome.face_verified
+                else VerificationStatus.FAILED
+            ),
+        )
+        db.add(verification)
+        db.flush()
+        db.add(liveness_record(outcome, verification_id=verification.verification_id))
+
+    if outcome.passed:
+        result = "verified"
+    elif outcome.location_verified is False:
+        result = "outside_geofence"
+    else:
+        result = "failed"
+
+    attendance.verification_status = (
+        VerificationStatus.VERIFIED if result == "verified" else VerificationStatus.FAILED
+    )
+    if result != "verified":
+        attendance.attendance_status = AttendanceStatus.ABSENT
+    db.commit()
+
+    wrong = outcome.failure_reason in ("wrong_movement", "movement_not_held")
+    return CheckInResponse(
+        status=result,
+        distance_m=outcome.distance_m,
+        match_score=outcome.match_score,
+        attendance_id=attendance.attendance_id,
+        reason=outcome.reason,
+        failure_reason=outcome.failure_reason,
+        expected_steps=outcome.expected_steps if wrong else None,
+        observed_sequence=outcome.observed_sequence if wrong else None,
+    )

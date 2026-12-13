@@ -58,6 +58,21 @@ def _sniff(data: bytes, declared: str | None) -> str:
     return ext
 
 
+def validate_frame(data: bytes, max_bytes: int) -> None:
+    """Strict check for an uploaded challenge frame: non-empty, bounded, JPEG.
+
+    Stricter than _sniff, which falls back to the declared type: the client
+    always sends JPEG, so anything else is a malformed or hostile upload and
+    is refused before it reaches a decoder.
+    """
+    if not data:
+        raise StorageError("Empty frame")
+    if len(data) > max_bytes:
+        raise StorageError(f"Frame is {len(data)} bytes; the limit is {max_bytes}")
+    if data[:3] != b"\xff\xd8\xff":
+        raise StorageError("Frame is not a JPEG image")
+
+
 class EvidenceStore:
     """Content-addressed-ish blob store for capture evidence."""
 

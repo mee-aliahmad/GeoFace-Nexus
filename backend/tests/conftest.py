@@ -35,6 +35,39 @@ def _stub_face_engine():
 
 
 @pytest.fixture(scope="session", autouse=True)
+def _purge_challenges_created_here():
+    """Delete the liveness challenges this session issued (real database)."""
+    from datetime import datetime, timezone
+
+    from sqlalchemy import delete
+
+    from app.db.session import SessionLocal
+    from app.models.attendance import LivenessChallenge
+
+    started = datetime.now(timezone.utc)
+    yield
+    with SessionLocal() as db:
+        db.execute(delete(LivenessChallenge).where(LivenessChallenge.created_at >= started))
+        db.commit()
+
+
+@pytest.fixture(scope="session", autouse=True)
+def _no_challenge_rate_limit():
+    """Most tests ask for challenges back to back as the same employee.
+
+    The per-user minimum interval would turn those into 429s, so it is off for
+    the suite; test_liveness_challenge.py switches it back on to test it.
+    """
+    from app.core.config import get_settings
+
+    settings = get_settings()
+    previous = settings.CHALLENGE_MIN_INTERVAL_SECONDS
+    settings.CHALLENGE_MIN_INTERVAL_SECONDS = 0
+    yield
+    settings.CHALLENGE_MIN_INTERVAL_SECONDS = previous
+
+
+@pytest.fixture(scope="session", autouse=True)
 def _local_storage(tmp_path_factory):
     """Keep captures on disk for the duration of the suite.
 

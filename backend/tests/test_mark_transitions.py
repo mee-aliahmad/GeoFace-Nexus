@@ -61,21 +61,17 @@ def test_checking_in_again_after_checking_out_is_allowed():
 
 
 # ─── Through the API ──────────────────────────────────────────────────
-FRAME_NAME = "frame.png"
-
-
-def _frame():
-    from app.services.placeholder import placeholder_capture
-
-    return placeholder_capture("mark-transition")
-
-
 def _mark(client, headers, site_id, mark_type: str):
+    from tests.liveness_helpers import burst_files, get_challenge, perform
+
+    purpose = "check_out" if mark_type == "check-out" else "check_in"
+    challenge = get_challenge(client, headers, purpose)
     return client.post(
         "/check-in",
         headers=headers,
-        files={"frame": (FRAME_NAME, _frame(), "image/png")},
+        files=burst_files(perform(challenge["steps"], b"FACE-NEWHIRE")),
         data={
+            "nonce": challenge["nonce"],
             "location": '{"lat": 31.5204, "lng": 74.3587}',
             "context": f'{{"siteId": "{site_id}"}}',
             "mark_type": mark_type,
@@ -133,10 +129,13 @@ def test_a_failed_check_in_does_not_make_you_checked_in(
 
 @pytest.mark.parametrize("mark_type", ["check-in", "check-out"])
 def test_marks_still_require_authentication(client, head_office_id, mark_type):
+    from tests.liveness_helpers import burst_files, perform
+
     response = client.post(
         "/check-in",
-        files={"frame": (FRAME_NAME, _frame(), "image/png")},
+        files=burst_files(perform(["turn_left", "look_up"])),
         data={
+            "nonce": "x",
             "location": '{"lat": 31.5204, "lng": 74.3587}',
             "context": f'{{"siteId": "{head_office_id}"}}',
             "mark_type": mark_type,

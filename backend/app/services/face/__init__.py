@@ -63,6 +63,11 @@ def get_face_engine() -> FaceEngine:
                 detector_confidence=settings.FACE_DETECTOR_CONFIDENCE,
                 detector=settings.FACE_DETECTOR,
                 recognizer=settings.FACE_RECOGNIZER,
+                detector_input_size=settings.FACE_DETECTOR_INPUT_SIZE,
+                headpose_model=(
+                    settings.HEADPOSE_MODEL
+                    if settings.POSE_SOURCE.lower() == "headpose" else None
+                ),
             )
         elif choice == "deepface":
             from app.services.face.deepface_engine import DeepFaceEngine

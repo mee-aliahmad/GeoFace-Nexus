@@ -51,7 +51,8 @@ from app.services.alert_status import effective_alert_status
 from app.services.audit import record_audit
 from app.services.codes import next_code
 from app.services.storage import store_frame
-from app.services.verify import run_checks
+from app.api.frames import read_burst
+from app.services.verify import liveness_record, run_checks
 
 alerts_router = APIRouter(prefix="/alerts", tags=["alerts"])
 leave_router = APIRouter(prefix="/leave", tags=["leave"])
@@ -174,21 +175,22 @@ def create_alert(
 
 
 @alerts_router.post("/{alert_id}/respond", response_model=AlertOut,
-                    summary="Answer a session alert with a live frame + fix")
+                    summary="Answer a session alert with a liveness-challenge burst + fix")
 def respond_to_alert(
     alert_id: uuid.UUID,
-    frame: UploadFile = File(..., description="Live face frame"),
+    frames: list[UploadFile] = File(..., description="Challenge burst, JPEG frames"),
+    nonce: str = Form(..., description="From POST /verification/challenge (alert_response)"),
     location: str = Form(..., description='{"lat":..,"lng":..,"accuracy":..}'),
-    liveness_passed: bool = Form(default=False, alias="livenessPassed"),
     db: Session = Depends(get_db),
     user: User = Depends(require_employee),
 ) -> AlertOut:
-    """Runs the same three checks a check-in does.
+    """Runs the same checks a check-in does, through the same code path.
 
     This used to be a bare POST that set all three flags to True, which meant a
     "verified" alert proved only that someone holding the token pressed a
     button. The whole point of a session alert is confirming the *enrolled*
-    person is still on site, so it now demands the same evidence.
+    person is still on site, so it demands the same evidence: a server-issued
+    challenge performed live, by the enrolled face, inside the fence.
     """
     alert = db.get(Alert, alert_id)
     if alert is None or alert.employee_id != user.user_id:
@@ -201,10 +203,11 @@ def respond_to_alert(
         raise HTTPException(status_code=422, detail="Alert has no site to verify against")
 
     loc = _parse_location(location)
-    image = frame.file.read()
+    burst = read_burst(frames)
     outcome = run_checks(
-        db, site=site, employee_id=user.user_id, image=image,
-        latitude=loc["lat"], longitude=loc["lng"], liveness_hint=liveness_passed,
+        db, actor=user, site=site, frames=burst, nonce=nonce,
+        purpose="alert_response", related_id=alert.alert_id,
+        latitude=loc["lat"], longitude=loc["lng"],
     )
 
     alert.response_time = datetime.now(timezone.utc)
@@ -219,17 +222,31 @@ def respond_to_alert(
     else:
         alert.alert_status = AlertStatus.VERIFIED if outcome.passed else AlertStatus.FAILED
 
-    db.add(AlertResponse(
+    response = AlertResponse(
         alert_id=alert.alert_id,
         employee_id=user.user_id,
         response_status=alert.alert_status,
         response_message=outcome.reason or ("Responded after the deadline" if late else None),
-        image_url=store_frame(image, kind="alert", content_type=frame.content_type),
+        # One frame — the most frontal one — not the whole burst.
+        image_url=store_frame(
+            burst[outcome.evidence_index], kind="alert", content_type="image/jpeg"
+        ),
         match_score=outcome.match_score,
-    ))
+    )
+    db.add(response)
+    db.flush()
+    trace = liveness_record(outcome, alert_response_id=response.response_id)
+    if trace is not None:
+        db.add(trace)
     db.commit()
+
     row = next(r for r in _alert_rows(db, user) if r[0].alert_id == alert.alert_id)
-    return _alert_out(*row)
+    out = _alert_out(*row)
+    out.failure_reason = outcome.failure_reason
+    if outcome.failure_reason in ("wrong_movement", "movement_not_held"):
+        out.expected_steps = outcome.expected_steps
+        out.observed_sequence = outcome.observed_sequence
+    return out
 
 
 @alerts_router.get("/{alert_id}/evidence", summary="The frame captured answering this alert")
