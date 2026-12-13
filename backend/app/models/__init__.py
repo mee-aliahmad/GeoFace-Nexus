@@ -11,6 +11,7 @@ from app.models.attendance import (
     AttendanceEvidence,
     FaceTemplate,
     FaceVerification,
+    LivenessChallenge,
     LivenessCheck,
 )
 from app.models.enums import (
@@ -67,6 +68,7 @@ __all__ = [
     # attendance & verification
     "Attendance",
     "FaceVerification",
+    "LivenessChallenge",
     "LivenessCheck",
     "AntiTamperCheck",
     "AttendanceEvidence",

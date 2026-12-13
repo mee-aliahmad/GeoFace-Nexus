@@ -5,7 +5,7 @@ from datetime import datetime
 from decimal import Decimal
 
 import sqlalchemy as sa
-from sqlalchemy.dialects.postgresql import UUID
+from sqlalchemy.dialects.postgresql import JSONB, UUID
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.db.base import Base
@@ -105,16 +105,34 @@ class FaceVerification(Base):
 
 
 class LivenessCheck(Base):
-    """Client-reported liveness signals. Advisory only — doc §3.1 makes the
-    server's passive anti-spoof the authoritative verdict."""
+    """What the server observed during a challenge-response liveness check.
+
+    Belongs to exactly one parent — a check-in's face_verification or an alert
+    response — enforced by ck_liveness_check_one_parent in the database.
+    blink_detected / movement_detected predate server-side liveness; movement
+    now records whether the challenge's movements were seen, and blink is no
+    longer tested (always False).
+    """
 
     __tablename__ = "liveness_check"
+    __table_args__ = (
+        sa.CheckConstraint(
+            "num_nonnulls(verification_id, alert_response_id) = 1",
+            name="ck_liveness_check_one_parent",
+        ),
+    )
 
     liveness_id: Mapped[uuid.UUID] = _pk()
-    verification_id: Mapped[uuid.UUID] = mapped_column(
+    verification_id: Mapped[uuid.UUID | None] = mapped_column(
         UUID(as_uuid=True),
         sa.ForeignKey("face_verification.verification_id", ondelete="CASCADE"),
-        nullable=False,
+        nullable=True,
+        unique=True,
+    )
+    alert_response_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True),
+        sa.ForeignKey("alert_response.response_id", ondelete="CASCADE"),
+        nullable=True,
         unique=True,
     )
     blink_detected: Mapped[bool] = mapped_column(sa.Boolean, nullable=False, default=False)
@@ -122,7 +140,50 @@ class LivenessCheck(Base):
     liveness_score: Mapped[float | None] = mapped_column(sa.Float, nullable=True)
     liveness_result: Mapped[bool] = mapped_column(sa.Boolean, nullable=False, default=False)
 
-    face_verification: Mapped["FaceVerification"] = relationship(back_populates="liveness_check")
+    challenge_steps: Mapped[list | None] = mapped_column(JSONB, nullable=True)
+    observed_sequence: Mapped[list | None] = mapped_column(JSONB, nullable=True)
+    pose_source: Mapped[str | None] = mapped_column(sa.String(20), nullable=True)
+    frames_received: Mapped[int | None] = mapped_column(sa.Integer, nullable=True)
+    # Per-frame {"i", "yaw", "pitch", "label"} — enough to see why a burst failed.
+    pose_trace: Mapped[list | None] = mapped_column(JSONB, nullable=True)
+    failure_reason: Mapped[str | None] = mapped_column(sa.String(40), nullable=True)
+
+    face_verification: Mapped["FaceVerification | None"] = relationship(
+        back_populates="liveness_check"
+    )
+
+
+class LivenessChallenge(Base):
+    """A one-time, server-issued liveness challenge.
+
+    `steps` is JSONB and `purpose` a checked VARCHAR rather than Postgres
+    ENUMs, so a new movement or purpose never needs an ALTER TYPE migration.
+    Superseded challenges are expired (expires_at set to now), not deleted.
+    """
+
+    __tablename__ = "liveness_challenge"
+    __table_args__ = (
+        sa.CheckConstraint(
+            "purpose IN ('check_in', 'check_out', 'alert_response', 'enrolment')",
+            name="ck_liveness_challenge_purpose",
+        ),
+        sa.Index("ix_liveness_challenge_user_created", "user_id", "created_at"),
+    )
+
+    challenge_id: Mapped[uuid.UUID] = _pk()
+    user_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), sa.ForeignKey("user.user_id", ondelete="CASCADE"), nullable=False
+    )
+    nonce: Mapped[str] = mapped_column(sa.String(64), nullable=False, unique=True, index=True)
+    steps: Mapped[list] = mapped_column(JSONB, nullable=False)
+    purpose: Mapped[str] = mapped_column(sa.String(20), nullable=False)
+    # The alert being answered, or the employee an admin is enrolling.
+    related_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(
+        sa.DateTime(timezone=True), nullable=False, server_default=sa.func.now()
+    )
+    expires_at: Mapped[datetime] = mapped_column(sa.DateTime(timezone=True), nullable=False)
+    used_at: Mapped[datetime | None] = mapped_column(sa.DateTime(timezone=True), nullable=True)
 
 
 class AntiTamperCheck(Base):

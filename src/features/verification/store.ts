@@ -5,6 +5,7 @@ import type { VerificationSession, VerificationResult, VerificationType } from '
 import { createInitialSteps } from './types';
 import type { VerificationStatusType } from '@/constants/enums';
 import { api } from '@/lib/api';
+import { appendBurst, type Challenge } from './challenge';
 
 /** Mirrors CheckInResponse in backend/app/api/routes/verification.py. */
 export interface CheckInResponse {
@@ -13,26 +14,32 @@ export interface CheckInResponse {
   matchScore: number | null;
   attendanceId: string | null;
   reason: string | null;
+  /** Machine-readable cause (wrong_movement, spoof_detected, ...); null when verified. */
+  failureReason: string | null;
+  /** Only for wrong_movement / movement_not_held. */
+  expectedSteps: string[] | null;
+  observedSequence: string[] | null;
 }
 
 export interface SubmitArgs {
-  frame: Blob;
+  /** The challenge the burst answers, and the burst itself. */
+  challenge: Challenge;
+  frames: Blob[];
   latitude: number;
   longitude: number;
   accuracy?: number;
   siteId: string;
   shiftId?: string;
   markType: 'check-in' | 'check-out';
-  livenessPassed: boolean;
 }
 
 export interface AlertResponseArgs {
   alertId: string;
-  frame: Blob;
+  challenge: Challenge;
+  frames: Blob[];
   latitude: number;
   longitude: number;
   accuracy?: number;
-  livenessPassed: boolean;
 }
 
 /** The subset of AlertOut the flow needs to render its verdict. */
@@ -42,6 +49,9 @@ export interface AlertVerdict {
   locationVerified: boolean | null;
   faceVerified: boolean | null;
   livenessVerified: boolean | null;
+  failureReason?: string | null;
+  expectedSteps?: string[] | null;
+  observedSequence?: string[] | null;
 }
 
 interface VerificationState {
@@ -51,9 +61,9 @@ interface VerificationState {
   advanceStep: (stepId: string) => void;
   failStep: (stepId: string, reason: string) => void;
   completeVerification: (success: boolean, failureReason?: string) => void;
-  /** POSTs the captured frame + position to /check-in. */
+  /** POSTs the challenge burst + position to /check-in. */
   submitToServer: (args: SubmitArgs) => Promise<{ success: boolean; error?: string; data?: CheckInResponse }>;
-  /** POSTs the captured frame + position to /alerts/{id}/respond. */
+  /** POSTs the challenge burst + position to /alerts/{id}/respond. */
   submitAlertResponse: (args: AlertResponseArgs) => Promise<{ success: boolean; error?: string; data?: AlertVerdict }>;
   resetVerification: () => void;
   getVerificationStats: () => { verified: number; failed: number; pending: number; missed: number };
@@ -133,18 +143,18 @@ export const useVerificationStore = create<VerificationState>()(
         });
       },
 
-      submitToServer: async ({ frame, latitude, longitude, accuracy, siteId, shiftId, markType, livenessPassed }) => {
+      submitToServer: async ({ challenge, frames, latitude, longitude, accuracy, siteId, shiftId, markType }) => {
         // The real call. Everything before this is on-device and advisory —
-        // doc §3.1 makes the server's verdict authoritative, so this is what
-        // actually creates the attendance record.
+        // the server re-runs every check on the burst that arrives, including
+        // whether the challenge's movements happened, so this is what actually
+        // creates the attendance record.
         const form = new FormData();
-        form.append('frame', frame, 'frame.jpg');
+        appendBurst(form, challenge, frames);
         form.append(
           'location',
           JSON.stringify({ lat: latitude, lng: longitude, accuracy, timestamp: Date.now() }),
         );
         form.append('context', JSON.stringify({ siteId, shiftId }));
-        form.append('livenessPassed', String(livenessPassed));
         form.append('mark_type', markType);
 
         const result = await api.postForm<CheckInResponse>('/check-in', form);
@@ -154,16 +164,15 @@ export const useVerificationStore = create<VerificationState>()(
         return { success: true, data: result.data };
       },
 
-      submitAlertResponse: async ({ alertId, frame, latitude, longitude, accuracy, livenessPassed }) => {
+      submitAlertResponse: async ({ alertId, challenge, frames, latitude, longitude, accuracy }) => {
         // A session alert asks the same question a check-in does — is the
         // enrolled employee still on site — so it sends the same evidence and
         // the server runs the same three checks on it. It deliberately does
         // NOT go through /check-in: an alert is not an attendance mark, and
         // posting one would overwrite the day's real check-in time.
         const form = new FormData();
-        form.append('frame', frame, 'frame.jpg');
+        appendBurst(form, challenge, frames);
         form.append('location', JSON.stringify({ lat: latitude, lng: longitude, accuracy }));
-        form.append('livenessPassed', String(livenessPassed));
 
         const result = await api.postForm<AlertVerdict>(`/alerts/${alertId}/respond`, form);
         if (!result.success || !result.data) {

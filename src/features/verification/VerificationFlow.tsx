@@ -1,15 +1,14 @@
 import { useState, useEffect, useCallback } from 'react';
-import { useNavigate } from 'react-router-dom';
-import { CheckCircle, XCircle, MapPin, Camera, RefreshCw, Navigation, Loader2, Eye } from 'lucide-react';
+import { CheckCircle, XCircle, MapPin, Camera, RefreshCw, Navigation, Eye } from 'lucide-react';
 import { useVerificationStore, type AlertVerdict } from './store';
-import { getProcessingMessage, getSuccessMessage } from './utils';
 import type { VerificationType } from './types';
-import { VERIFICATION_TIMEOUT_MS } from '@/constants';
 import { useCamera } from '@/hooks/useCamera';
 import { useGeolocation } from '@/hooks/useGeolocation';
 import { useSiteStore } from '@/store/siteStore';
 import { checkGeofence } from '@/lib/geo';
 import { GeofenceMap } from '@/components/GeofenceMap';
+import { ChallengeOverlay, ChallengeSteps, useChallengeCapture } from './ChallengeCapture';
+import { failureMessage, STEP_TEXT, type ChallengePurpose, type ChallengeStep } from './challenge';
 
 interface VerificationFlowProps {
   type: VerificationType;
@@ -23,19 +22,38 @@ interface VerificationFlowProps {
   onBack: () => void;
 }
 
-type FlowPhase = 'geofence' | 'face-scan' | 'processing' | 'done';
+type FlowPhase = 'geofence' | 'face-scan' | 'done';
+
+/** What the server said went wrong, in a form the result screen can show. */
+interface Failure {
+  reason: string | null;
+  message: string;
+  expected?: string[] | null;
+  observed?: string[] | null;
+}
+
+const PURPOSE: Record<VerificationType, ChallengePurpose> = {
+  'check-in': 'check_in',
+  'check-out': 'check_out',
+  'session-alert': 'alert_response',
+};
+
+/** Failures that a second attempt at the face scan cannot fix. */
+const NOT_RETRYABLE_AT_CAMERA = new Set(['outside_geofence', 'clock_skew', 'no_template']);
+
+function stepText(step: string): string {
+  return STEP_TEXT[step as ChallengeStep] ?? step;
+}
 
 export function VerificationFlow({ type, employeeId, shiftId, siteId, siteName, alertId, onComplete, onBack }: VerificationFlowProps) {
   const { currentSession, startVerification, advanceStep, completeVerification, submitToServer, submitAlertResponse } =
     useVerificationStore();
-  const { videoRef, ready: cameraReady, error: cameraError, capture } = useCamera(true);
+  const { videoRef, ready: cameraReady, error: cameraError, captureFrame } = useCamera(true);
   const { position } = useGeolocation(true);
-  const [submitError, setSubmitError] = useState<string | null>(null);
   const markType = type === 'check-out' ? 'check-out' : 'check-in';
   const [phase, setPhase] = useState<FlowPhase>('geofence');
-  const [scanStep, setScanStep] = useState<'ready' | 'scanning' | 'processing'>('ready');
-  const [scanInstruction, setScanInstruction] = useState('Position your face inside the frame');
-  const [scanProgress, setScanProgress] = useState(0);
+  const [submitting, setSubmitting] = useState(false);
+  const [failure, setFailure] = useState<Failure | null>(null);
 
   // Was `useState(true)` with a hardcoded 35m against a 100m radius, so this
   // screen said "inside the assigned site" no matter where the employee stood.
@@ -51,102 +69,120 @@ export function VerificationFlow({ type, employeeId, shiftId, siteId, siteName, 
   const distance = fence ? Math.round(fence.distanceM) : null;
   const radius = site?.radius ?? null;
 
+  // 480 px wide, unmirrored JPEGs — the server's burst budget assumes this size.
+  const grab = useCallback(() => captureFrame(480, 0.8), [captureFrame]);
+  const challenge = useChallengeCapture({ purpose: PURPOSE[type], alertId, grab });
+
   useEffect(() => {
     startVerification(type, employeeId, shiftId, siteId, siteName);
   }, []);
 
-  // Geofence phase — simulate location check
+  // Geofence phase. Advisory only: the server re-checks the position it is sent.
   const handleGeofenceVerify = useCallback(() => {
     if (!currentSession) return;
     advanceStep('geofence');
     setTimeout(() => setPhase('face-scan'), 800);
   }, [currentSession, advanceStep]);
 
-  // Face scan phase
-  useEffect(() => {
-    if (phase !== 'face-scan' || scanStep !== 'scanning') return;
-    const instructions = ['Look straight at the camera', 'Blink twice', 'Turn your head slightly left', 'Turn your head slightly right', 'Verifying identity...'];
-    let idx = 0;
-    const interval = setInterval(() => {
-      if (idx < instructions.length) {
-        setScanInstruction(instructions[idx]);
-        setScanProgress(((idx + 1) / instructions.length) * 100);
-        idx++;
-      } else {
-        clearInterval(interval);
-        advanceStep('liveness');
-        setScanStep('processing');
-        // Hand off to the server. Everything above is on-device and advisory;
-        // this is the call that actually records attendance (doc §3.1).
-        void submit();
-      }
-    }, VERIFICATION_TIMEOUT_MS);
-    return () => clearInterval(interval);
-  }, [phase, scanStep]);
+  const fail = (f: Failure) => {
+    setFailure(f);
+    completeVerification(false, f.message);
+    setPhase('done');
+  };
 
-  /** Capture a frame, post it, and let the SERVER decide the outcome. */
-  const submit = async () => {
-    setSubmitError(null);
-    const frame = await capture();
-    if (!frame) {
-      setSubmitError('Could not capture a frame from the camera.');
-      completeVerification(false, 'Camera capture failed');
-      setPhase('done');
-      return;
-    }
+  /**
+   * Fetch a challenge, record the burst while the person follows it, upload it
+   * and let the SERVER decide. Nothing on the phone decides liveness any more:
+   * the server checks that the requested movements happened, in order, by the
+   * same live person.
+   *
+   * `expiredRetries` covers the one case worth retrying silently: the
+   * challenge expired between capture and upload (slow network). A fresh
+   * challenge restarts the capture cleanly.
+   */
+  const runScan = async (expiredRetries = 1): Promise<void> => {
+    setFailure(null);
+    const burst = await challenge.run();
+    if (!burst) return; // error is shown by the capture panel, or it was aborted
     if (!position) {
-      setSubmitError('Waiting for a GPS fix. Check location permission.');
-      completeVerification(false, 'No GPS fix');
-      setPhase('done');
+      fail({ reason: null, message: 'Waiting for a GPS fix. Check location permission.' });
       return;
     }
 
+    setSubmitting(true);
     const shared = {
-      frame,
+      challenge: burst.challenge,
+      frames: burst.frames,
       latitude: position.latitude,
       longitude: position.longitude,
       accuracy: position.accuracy,
-      // A hint only — the server re-runs its own anti-spoof on the frame.
-      livenessPassed: true,
     };
+
+    let ok = false;
+    let reason: string | null = null;
+    let fallback: string | undefined;
+    let expected: string[] | null | undefined;
+    let observed: string[] | null | undefined;
 
     // An alert response goes to the alert, not to attendance. Routing it
     // through /check-in would file a second check-in mark for the day.
     if (type === 'session-alert' && alertId) {
       const outcome = await submitAlertResponse({ alertId, ...shared });
+      setSubmitting(false);
       if (!outcome.success || !outcome.data) {
-        setSubmitError(outcome.error ?? 'Verification failed');
-        completeVerification(false, outcome.error);
-        setPhase('done');
+        fail({ reason: null, message: outcome.error ?? 'Verification failed' });
         return;
       }
-      const ok = outcome.data.status === 'verified';
-      if (ok) advanceStep('face');
-      const why = !ok ? failureReason(outcome.data) : undefined;
-      completeVerification(ok, why);
-      if (!ok) setSubmitError(why ?? 'Verification failed');
+      ok = outcome.data.status === 'verified';
+      reason = outcome.data.failureReason ?? null;
+      fallback = alertFallback(outcome.data);
+      expected = outcome.data.expectedSteps;
+      observed = outcome.data.observedSequence;
+    } else {
+      const outcome = await submitToServer({ ...shared, siteId, shiftId, markType });
+      setSubmitting(false);
+      if (!outcome.success || !outcome.data) {
+        fail({ reason: null, message: outcome.error ?? 'Verification failed' });
+        return;
+      }
+      ok = outcome.data.status === 'verified';
+      reason = outcome.data.failureReason;
+      fallback = outcome.data.reason ?? outcome.data.status;
+      expected = outcome.data.expectedSteps;
+      observed = outcome.data.observedSequence;
+    }
+
+    if (ok) {
+      advanceStep('liveness');
+      advanceStep('face');
+      completeVerification(true);
+      challenge.reset();
       setPhase('done');
       return;
     }
-
-    const outcome = await submitToServer({ ...shared, siteId, shiftId, markType });
-
-    if (!outcome.success || !outcome.data) {
-      setSubmitError(outcome.error ?? 'Verification failed');
-      completeVerification(false, outcome.error);
-      setPhase('done');
+    if (reason === 'challenge_expired' && expiredRetries > 0) {
+      await runScan(expiredRetries - 1);
       return;
     }
-
-    const verified = outcome.data.status === 'verified';
-    if (verified) advanceStep('face');
-    completeVerification(verified, outcome.data.reason ?? undefined);
-    if (!verified) setSubmitError(outcome.data.reason ?? outcome.data.status);
-    setPhase('done');
+    fail({ reason, message: failureMessage(reason, fallback), expected, observed });
   };
 
-  /** Name the check that actually failed, rather than "verification failed". */
-  const failureReason = (verdict: AlertVerdict): string => {
+  /** Start over at the camera (or the map, if the position was the problem). */
+  const retry = () => {
+    const backToMap = failure?.reason === 'outside_geofence';
+    setFailure(null);
+    challenge.reset();
+    startVerification(type, employeeId, shiftId, siteId, siteName);
+    if (backToMap) {
+      setPhase('geofence');
+    } else {
+      advanceStep('geofence');
+      setPhase('face-scan');
+    }
+  };
+
+  /** Older alert verdicts carry only booleans: name the check that failed. */
+  const alertFallback = (verdict: AlertVerdict): string => {
     if (verdict.status === 'missed') return 'You responded after the deadline';
     if (verdict.locationVerified === false) return 'You are outside the site geofence';
     if (verdict.livenessVerified === false) return 'Liveness check failed';
@@ -257,24 +293,33 @@ export function VerificationFlow({ type, employeeId, shiftId, siteId, siteName, 
 
   // FACE VERIFICATION SCREEN
   if (phase === 'face-scan') {
+    const busy = challenge.phase === 'requesting' || challenge.phase === 'countdown'
+      || challenge.phase === 'capturing' || submitting;
     return (
       <div className="h-screen w-full bg-background flex flex-col">
         <div className="bg-primary p-6 pb-8">
-          <button onClick={() => setPhase('geofence')} className="text-white mb-4">← Back</button>
+          <button
+            onClick={() => { challenge.reset(); setPhase('geofence'); }}
+            disabled={submitting}
+            className="text-white mb-4 disabled:opacity-50"
+          >
+            ← Back
+          </button>
           <h1 className="text-2xl font-bold text-white">Face Verification</h1>
-          <p className="text-white/80 text-sm mt-1">Follow the instructions</p>
+          <p className="text-white/80 text-sm mt-1">Follow the movements shown on screen</p>
         </div>
-        <div className="flex-1 flex flex-col items-center justify-center px-6 pb-24">
+        <div className="flex-1 flex flex-col items-center justify-center px-6 pb-24 overflow-y-auto">
           <div className="w-full max-w-sm space-y-6">
             <div className="relative aspect-square bg-gradient-to-br from-primary/10 to-primary/5 rounded-3xl border-4 border-primary/20 flex items-center justify-center overflow-hidden">
-              {/* Live preview. muted+playsInline are required for autoplay
-                  on iOS Safari, which the PWA path depends on. */}
+              {/* Live preview, mirrored so moving left looks like moving left.
+                  The frames sent to the server are NOT mirrored. muted and
+                  playsInline are required for autoplay on iOS Safari. */}
               <video
                 ref={videoRef}
                 autoPlay
                 muted
                 playsInline
-                className={`absolute inset-0 h-full w-full object-cover ${cameraReady ? '' : 'opacity-0'}`}
+                className={`absolute inset-0 h-full w-full object-cover -scale-x-100 ${cameraReady ? '' : 'opacity-0'}`}
               />
               {!cameraReady && (
                 <div className="text-center">
@@ -284,51 +329,51 @@ export function VerificationFlow({ type, employeeId, shiftId, siteId, siteName, 
                   </p>
                 </div>
               )}
-              {(scanStep === 'scanning' || scanStep === 'processing') && (
-                <>
-                  <div className="absolute inset-0 bg-muted/20" />
-                  <div className="absolute inset-8 border-4 border-white rounded-full animate-pulse" />
-                  <div className="absolute inset-12 border-4 border-primary rounded-full" />
-                </>
-              )}
-              {scanStep === 'scanning' && (
-                <div className="absolute top-4 left-4 right-4 bg-black/60 backdrop-blur-sm rounded-xl p-3">
-                  <div className="flex items-center justify-between mb-2">
-                    <span className="text-white text-sm font-semibold">{scanInstruction}</span>
-                    <span className="text-white text-xs">{Math.round(scanProgress)}%</span>
-                  </div>
-                  <div className="h-1.5 bg-white/20 rounded-full overflow-hidden">
-                    <div className="h-full bg-secondary transition-all duration-300" style={{ width: `${scanProgress}%` }} />
-                  </div>
-                </div>
-              )}
+              {busy && <div className="absolute inset-12 border-4 border-primary rounded-full" />}
+              <ChallengeOverlay
+                phase={challenge.phase}
+                segment={challenge.segment}
+                progress={challenge.progress}
+                countdown={challenge.countdown}
+              />
             </div>
             <div className="space-y-3">
-              <div className="bg-muted/50 rounded-xl p-4">
-                <h4 className="font-semibold text-foreground text-sm mb-2">Verification Steps</h4>
-                <ul className="space-y-1 text-sm text-muted-foreground">
-                  <li className={scanStep !== 'ready' ? 'line-through text-secondary' : ''}>• Position face in frame</li>
-                  <li className={scanStep === 'processing' ? 'line-through text-secondary' : ''}>• Follow liveness instructions</li>
-                  <li>• Identity confirmation</li>
-                </ul>
-              </div>
-              {scanStep === 'ready' && (
-                <button
-                  onClick={() => setScanStep('scanning')}
-                  disabled={!cameraReady}
-                  className="w-full inline-flex items-center justify-center gap-2 rounded-md text-sm font-medium h-10 px-6 bg-primary text-primary-foreground hover:bg-primary/90 disabled:opacity-50"
-                >
-                  {cameraReady ? 'Start Verification' : 'Waiting for camera...'}
-                </button>
+              {challenge.challenge && challenge.phase !== 'idle' ? (
+                <div className="bg-muted/50 rounded-xl p-4">
+                  <h4 className="font-semibold text-foreground text-sm mb-2">Do these movements, in order</h4>
+                  <ChallengeSteps steps={challenge.challenge.steps} current={challenge.segment} />
+                </div>
+              ) : (
+                <div className="bg-muted/50 rounded-xl p-4">
+                  <h4 className="font-semibold text-foreground text-sm mb-2">How this works</h4>
+                  <ul className="space-y-1 text-sm text-muted-foreground">
+                    <li>• Hold the phone at eye level, face fully in the frame</li>
+                    <li>• You'll be shown 2–3 head movements to follow</li>
+                    <li>• Hold each movement until the next instruction</li>
+                  </ul>
+                </div>
               )}
-              {scanStep === 'processing' && (
+              {challenge.phase === 'error' && challenge.error && (
+                <div className="rounded-xl border-2 border-danger/20 bg-danger/5 p-3 text-sm text-foreground">
+                  {challenge.error}
+                </div>
+              )}
+              {submitting ? (
                 <div className="text-center">
                   <div className="inline-flex items-center gap-2 text-primary">
                     <RefreshCw className="w-5 h-5 animate-spin" />
-                    <span className="font-semibold">Processing verification...</span>
+                    <span className="font-semibold">Verifying...</span>
                   </div>
                 </div>
-              )}
+              ) : challenge.phase === 'idle' || challenge.phase === 'error' ? (
+                <button
+                  onClick={() => void runScan()}
+                  disabled={!cameraReady}
+                  className="w-full inline-flex items-center justify-center gap-2 rounded-md text-sm font-medium h-10 px-6 bg-primary text-primary-foreground hover:bg-primary/90 disabled:opacity-50"
+                >
+                  {!cameraReady ? 'Waiting for camera...' : challenge.phase === 'error' ? 'Try Again' : 'Start Verification'}
+                </button>
+              ) : null}
             </div>
           </div>
         </div>
@@ -337,9 +382,10 @@ export function VerificationFlow({ type, employeeId, shiftId, siteId, siteName, 
   }
 
   // VERIFICATION RESULT
-  const isSuccess = currentSession?.result?.success ?? true;
+  const isSuccess = currentSession?.result?.success ?? !failure;
+  const showMovements = failure?.expected && failure.expected.length > 0;
   return (
-    <div className="h-screen w-full bg-background flex flex-col items-center justify-center px-6 pb-24">
+    <div className="h-screen w-full bg-background flex flex-col items-center justify-center px-6 pb-24 overflow-y-auto">
       <div className="w-full max-w-sm space-y-6">
         {isSuccess ? (
           <>
@@ -348,7 +394,7 @@ export function VerificationFlow({ type, employeeId, shiftId, siteId, siteName, 
                 <CheckCircle className="w-20 h-20 text-secondary" strokeWidth={2} />
               </div>
               <h1 className="text-2xl font-bold text-foreground mb-2">Attendance Verified!</h1>
-              <p className="text-muted-foreground">Your {type === 'session-alert' ? 'alert response' : 'check-in'} has been recorded successfully</p>
+              <p className="text-muted-foreground">Your {type === 'session-alert' ? 'alert response' : type} has been recorded successfully</p>
             </div>
             <div className="bg-card rounded-xl shadow-sm border border-border p-4">
               <div className="space-y-3">
@@ -392,6 +438,11 @@ export function VerificationFlow({ type, employeeId, shiftId, siteId, siteName, 
                 </div>
               </div>
             </div>
+            <button onClick={() => onComplete(true)} className="w-full inline-flex items-center justify-center gap-2 rounded-md text-sm font-medium h-10 px-6 bg-primary text-primary-foreground hover:bg-primary/90">
+              {/* A successful check-in continues to check-out rather than home, so
+                  the label has to say where it actually goes. */}
+              {type === 'check-in' ? 'Continue to Check-Out' : 'Go to Home'}
+            </button>
           </>
         ) : (
           <>
@@ -405,19 +456,42 @@ export function VerificationFlow({ type, employeeId, shiftId, siteId, siteName, 
             <div className="rounded-xl shadow-sm border-2 border-danger/20 bg-danger/5 p-4">
               <div className="flex items-start gap-3">
                 <XCircle className="w-5 h-5 text-danger mt-0.5" />
-                <div>
+                <div className="flex-1">
                   <h4 className="font-semibold text-danger mb-1">Reason for Failure</h4>
-                  <p className="text-sm text-foreground">{submitError || currentSession?.result?.failureReason || 'Face not matched with enrolled profile'}</p>
+                  <p className="text-sm text-foreground">
+                    {failure?.message || currentSession?.result?.failureReason || 'Verification failed. Please try again.'}
+                  </p>
+                  {showMovements && (
+                    <div className="mt-3 grid grid-cols-2 gap-3 text-xs">
+                      <div>
+                        <p className="font-semibold text-foreground mb-1">We asked for</p>
+                        <ol className="space-y-0.5 text-muted-foreground">
+                          {failure!.expected!.map((s, i) => <li key={`e${i}`}>{i + 1}. {stepText(s)}</li>)}
+                        </ol>
+                      </div>
+                      <div>
+                        <p className="font-semibold text-foreground mb-1">We saw</p>
+                        <ol className="space-y-0.5 text-muted-foreground">
+                          {failure!.observed && failure!.observed.length > 0
+                            ? failure!.observed.map((s, i) => <li key={`o${i}`}>{i + 1}. {stepText(s)}</li>)
+                            : <li>No clear movement</li>}
+                        </ol>
+                      </div>
+                    </div>
+                  )}
                 </div>
               </div>
             </div>
+            {!(failure?.reason && NOT_RETRYABLE_AT_CAMERA.has(failure.reason) && failure.reason !== 'outside_geofence') && (
+              <button onClick={retry} className="w-full inline-flex items-center justify-center gap-2 rounded-md text-sm font-medium h-10 px-6 bg-primary text-primary-foreground hover:bg-primary/90">
+                Try Again
+              </button>
+            )}
+            <button onClick={() => onComplete(false)} className="w-full inline-flex items-center justify-center gap-2 rounded-md text-sm font-medium h-10 px-6 border border-border bg-card text-foreground hover:bg-muted">
+              Back
+            </button>
           </>
         )}
-        <button onClick={() => onComplete(isSuccess)} className="w-full inline-flex items-center justify-center gap-2 rounded-md text-sm font-medium h-10 px-6 bg-primary text-primary-foreground hover:bg-primary/90">
-          {/* A successful check-in continues to check-out rather than home, so
-              the label has to say where it actually goes. */}
-          {isSuccess ? (type === 'check-in' ? 'Continue to Check-Out' : 'Go to Home') : 'Try Again'}
-        </button>
       </div>
     </div>
   );

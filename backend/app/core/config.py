@@ -61,9 +61,65 @@ class Settings(BaseSettings):
     # Which UniFace models to load.
     FACE_DETECTOR: str = "retinaface"
     FACE_RECOGNIZER: str = "arcface"
+    # Square input the detector resizes every frame to. Detection is the most
+    # expensive per-frame stage of a liveness burst (measured on this machine:
+    # ~97ms at 640, ~44ms at 480, ~21ms at 320 per frame). The phone sends
+    # 480px-wide frames, so 640 upscales them; 480 is the natural size. Kept at
+    # 640 until verified against real captures — smaller inputs can miss small
+    # or distant faces.
+    FACE_DETECTOR_INPUT_SIZE: int = 640
     # Reject a check-in whose device clock is further than this from the
     # server's — guards replayed or back-dated frames (doc §9 anti-tamper).
     MAX_CLOCK_SKEW_SECONDS: int = 300
+
+    # ─── Challenge-response liveness (app/services/liveness.py) ────────
+    # Where per-frame head pose comes from. Chosen explicitly and logged at
+    # startup; never switched at runtime.
+    #   headpose   uniface's 6DRepNet head-pose model (degrees). Recommended.
+    #   landmarks  ratios from the detector's 5 landmarks. No extra model.
+    POSE_SOURCE: str = "headpose"
+    # uniface HeadPoseWeights: resnet18 | resnet34 | resnet50 | mobilenet_v2 |
+    # mobilenet_v3_small | mobilenet_v3_large.
+    HEADPOSE_MODEL: str = "resnet18"
+
+    CHALLENGE_STEP_COUNT: int = 2          # 2 or 3 distinct movements
+    CHALLENGE_TTL_SECONDS: int = 60
+    CHALLENGE_MIN_INTERVAL_SECONDS: int = 3  # per user; faster requests get 429
+    CHALLENGE_MIN_FRAMES: int = 12
+    CHALLENGE_MAX_FRAMES: int = 50
+    CHALLENGE_MAX_FRAME_BYTES: int = 1024 * 1024
+    # Consecutive frames a movement must be held for, in RAW frames. With
+    # POSE_FRAME_STRIDE > 1 this is converted to pose samples (see liveness.py).
+    CHALLENGE_MIN_STEP_FRAMES: int = 2
+    # Frontal frames required before the first movement (raw frames).
+    CHALLENGE_MIN_FRONTAL_FRAMES: int = 2
+    # Run pose on every Nth frame only, if pose turns out to be slow.
+    POSE_FRAME_STRIDE: int = 1
+    # MiniFASNet runs on this many of the most frontal frames; all must pass.
+    CHALLENGE_ANTISPOOF_FRAMES: int = 3
+
+    # Every threshold below is a STARTING VALUE — calibrate on real captures
+    # with `python -m app.calibrate_pose` before relying on it.
+    # headpose source, degrees:
+    YAW_TURN_DEG: float = 20.0
+    PITCH_UP_DEG: float = 15.0
+    PITCH_DOWN_DEG: float = 15.0
+    FRONTAL_MAX_DEG: float = 10.0
+    # landmarks source, ratios (pitch is a delta from the user's own baseline):
+    YAW_TURN_THRESHOLD: float = 0.25
+    PITCH_DELTA_THRESHOLD: float = 0.12
+    FRONTAL_YAW_MAX: float = 0.10
+    FRONTAL_PITCH_MAX_DELTA: float = 0.05
+    # A direction counts only if its normalised deviation is at least this many
+    # times the other axis's — diagonal frames are ambiguous, not counted.
+    POSE_DOMINANCE_RATIO: float = 1.5
+    # Direction frames are identity-matched only while their normalised
+    # deviation stays under this factor (ArcFace degrades at extreme pose).
+    IDENTITY_MAX_POSE_FACTOR: float = 1.5
+    # Continuity: largest bbox-centre move between consecutive frames, as a
+    # fraction of face width, and the smallest allowed bbox-area ratio.
+    CONTINUITY_MAX_CENTER_SHIFT: float = 0.5
+    CONTINUITY_MIN_AREA_RATIO: float = 0.6
 
     # ─── Storage ───────────────────────────────────────────────────────
     # local | cloudinary | supabase. Local keeps everything on disk, which works

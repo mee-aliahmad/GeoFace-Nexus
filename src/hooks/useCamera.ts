@@ -8,6 +8,15 @@ interface CameraState {
   error: string | null;
   /** Grab the current video frame as a JPEG Blob for upload. */
   capture: () => Promise<Blob | null>;
+  /**
+   * Grab one burst frame for a liveness challenge: scaled to at most
+   * `maxWidth` px wide, JPEG at `quality`, NEVER mirrored — the server's
+   * left/right sign conventions assume the frame exactly as the camera sees
+   * it, even when the on-screen preview is mirrored with CSS. Reuses one
+   * canvas, because a burst calls this ~10 times a second. Returns null if no
+   * frame is available right now (it does not wait).
+   */
+  captureFrame: (maxWidth?: number, quality?: number) => Promise<Blob | null>;
 }
 
 /** How long capture() waits for the first frame before giving up. */
@@ -32,6 +41,7 @@ export function useCamera(enabled = true): CameraState {
   const streamRef = useRef<MediaStream | null>(null);
   const [ready, setReady] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const burstCanvasRef = useRef<HTMLCanvasElement | null>(null);
 
   const attach = useCallback(() => {
     const node = nodeRef.current;
@@ -116,5 +126,24 @@ export function useCamera(enabled = true): CameraState {
     return new Promise((resolve) => canvas.toBlob((b) => resolve(b), 'image/jpeg', 0.85));
   }, []);
 
-  return { videoRef, ready, error, capture };
+  const captureFrame = useCallback(
+    async (maxWidth = 480, quality = 0.8): Promise<Blob | null> => {
+      const video = nodeRef.current;
+      if (!video || !video.videoWidth) return null;
+      const scale = Math.min(1, maxWidth / video.videoWidth);
+      const width = Math.round(video.videoWidth * scale);
+      const height = Math.round(video.videoHeight * scale);
+      const canvas = burstCanvasRef.current ?? document.createElement('canvas');
+      burstCanvasRef.current = canvas;
+      if (canvas.width !== width) canvas.width = width;
+      if (canvas.height !== height) canvas.height = height;
+      // drawImage reads the raw video frame; CSS transforms on the <video>
+      // element (a mirrored preview) do not affect it.
+      canvas.getContext('2d')?.drawImage(video, 0, 0, width, height);
+      return new Promise((resolve) => canvas.toBlob((b) => resolve(b), 'image/jpeg', quality));
+    },
+    [],
+  );
+
+  return { videoRef, ready, error, capture, captureFrame };
 }

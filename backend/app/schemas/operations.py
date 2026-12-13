@@ -55,6 +55,10 @@ class AlertOut(APIModel):
     face_verified: bool | None = None
     liveness_verified: bool | None = None
     date: date_type | None = None
+    # Only on the response to POST /alerts/{id}/respond: why it failed.
+    failure_reason: str | None = None
+    expected_steps: list[str] | None = None
+    observed_sequence: list[str] | None = None
 
 
 class AlertCreate(APIModel):

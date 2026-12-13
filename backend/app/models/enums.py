@@ -163,6 +163,8 @@ class AuditAction(str, enum.Enum):
     SITE_UPDATED = "site-updated"
     SITE_CREATED = "site-created"
     ALERT_SENT = "alert-sent"
+    LIVENESS_FAILED = "liveness-failed"
+    FACE_ENROLLED = "face-enrolled"
 
 
 # Single shared instances — reused across tables so Postgres gets one type each.

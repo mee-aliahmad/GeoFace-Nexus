@@ -4,8 +4,9 @@ The "View Picture" button on the admin attendance detail screen is only
 meaningful if the bytes behind it are the frame that was actually verified, so
 these tests follow one from upload to display.
 
-Frames are byte strings for the same reason as test_checkin.py — the stub
-engine keys identity off the leading bytes.
+Frames are stub frames for the same reason as test_checkin.py. Each attempt
+uploads a whole challenge burst, but only ONE frame is kept as evidence — the
+most frontal — which for a burst from tests/liveness_helpers.py is its first.
 """
 
 import datetime as dt
@@ -16,10 +17,17 @@ from sqlalchemy import delete, select
 from app.db.session import SessionLocal
 from app.models import Alert, Attendance
 from app.models.operations import AlertResponse
+from app.services.face.stub import make_frame
+from tests.liveness_helpers import ALI, IMPOSTOR, burst_files, get_challenge, perform
 
 SITE_LAT, SITE_LNG = 31.5204, 74.3587
-ALI_FRAME = b"FACE-EMP001-ANGLE-1"
-IMPOSTOR_FRAME = b"FACE-IMPOSTOR-9999"
+ALI_FRAME = ALI
+IMPOSTOR_FRAME = IMPOSTOR
+
+
+def first_frame(payload: bytes) -> bytes:
+    """The frame kept as evidence: the burst's first, most frontal one."""
+    return make_frame(payload + b"0000")
 FAR_LAT, FAR_LNG = 31.7000, 74.5000
 
 
@@ -41,15 +49,16 @@ def purge_rows_created_here():
         db.commit()
 
 
-def _check_in(client, headers, site_id, frame, lat=SITE_LAT, lng=SITE_LNG):
+def _check_in(client, headers, site_id, payload, lat=SITE_LAT, lng=SITE_LNG):
+    challenge = get_challenge(client, headers, "check_in")
     return client.post(
         "/check-in",
         headers=headers,
-        files={"frame": ("f.jpg", frame, "image/jpeg")},
+        files=burst_files(perform(challenge["steps"], payload)),
         data={
+            "nonce": challenge["nonce"],
             "location": f'{{"lat":{lat},"lng":{lng},"accuracy":8}}',
             "context": f'{{"siteId":"{site_id}"}}',
-            "livenessPassed": "true",
         },
     )
 
@@ -73,14 +82,15 @@ def _pending_alert(client, admin_headers, employee_headers, site_id, minutes=10)
     return response.json()["id"]
 
 
-def _respond(client, headers, alert_id, frame, lat=SITE_LAT, lng=SITE_LNG):
+def _respond(client, headers, alert_id, payload, lat=SITE_LAT, lng=SITE_LNG):
+    challenge = get_challenge(client, headers, "alert_response", alertId=alert_id)
     return client.post(
         f"/alerts/{alert_id}/respond",
         headers=headers,
-        files={"frame": ("f.jpg", frame, "image/jpeg")},
+        files=burst_files(perform(challenge["steps"], payload)),
         data={
+            "nonce": challenge["nonce"],
             "location": f'{{"lat":{lat},"lng":{lng},"accuracy":8}}',
-            "livenessPassed": "true",
         },
     )
 
@@ -95,7 +105,7 @@ def test_check_in_stores_the_frame_it_verified(client, employee_headers, head_of
         f"/attendance/marks/{attendance_id}/evidence", headers=employee_headers
     )
     assert response.status_code == 200
-    assert response.content == ALI_FRAME
+    assert response.content == first_frame(ALI_FRAME)
     assert response.headers["cache-control"] == "private, no-store"
     assert response.headers["x-content-type-options"] == "nosniff"
 
@@ -109,7 +119,7 @@ def test_rejected_check_in_still_keeps_its_evidence(client, employee_headers, he
         f"/attendance/marks/{body['attendanceId']}/evidence", headers=employee_headers
     )
     assert response.status_code == 200
-    assert response.content == IMPOSTOR_FRAME
+    assert response.content == first_frame(IMPOSTOR_FRAME)
 
 
 def test_outside_the_geofence_still_keeps_its_evidence(client, employee_headers, head_office_id):
@@ -212,7 +222,7 @@ def test_alert_response_verifies_and_stores_its_capture(
 
     response = client.get(f"/alerts/{alert_id}/evidence", headers=admin_headers)
     assert response.status_code == 200
-    assert response.content == ALI_FRAME
+    assert response.content == first_frame(ALI_FRAME)
 
 
 def test_alert_response_by_an_impostor_fails(
@@ -303,10 +313,22 @@ def test_employee_cannot_answer_someone_elses_alert(client, admin_headers, emplo
         },
     )
     assert created.status_code == 201, created.text
+    alert_id = created.json()["id"]
 
-    assert _respond(
-        client, employee_headers, created.json()["id"], ALI_FRAME
-    ).status_code == 404
+    # Refused at both doors: no challenge is issued for it...
+    challenge = client.post(
+        "/verification/challenge", headers=employee_headers,
+        json={"purpose": "alert_response", "alertId": alert_id},
+    )
+    assert challenge.status_code == 404
+    # ...and a response with any nonce is refused before verification.
+    response = client.post(
+        f"/alerts/{alert_id}/respond",
+        headers=employee_headers,
+        files=burst_files(perform(["turn_left", "look_up"])),
+        data={"nonce": "x", "location": f'{{"lat":{SITE_LAT},"lng":{SITE_LNG}}}'},
+    )
+    assert response.status_code == 404
 
 
 def test_missed_alert_has_no_picture(client, admin_headers):

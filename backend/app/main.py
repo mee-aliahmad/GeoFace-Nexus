@@ -35,7 +35,26 @@ async def lifespan(_: FastAPI):
     from app.services.face import get_face_engine
 
     engine = get_face_engine()
-    logger.info("Startup complete - face engine '%s' active.", engine.name)
+    pose_source = settings.POSE_SOURCE.lower()
+    if pose_source not in ("headpose", "landmarks"):
+        raise ValueError(
+            f"Unknown POSE_SOURCE={settings.POSE_SOURCE!r}. Expected headpose or landmarks."
+        )
+    if engine.name == "stub":
+        # ASCII only: Windows consoles mangle anything else.
+        logger.warning("=" * 72)
+        logger.warning("FACE_ENGINE=stub - NO REAL FACE VERIFICATION IS HAPPENING.")
+        logger.warning("Every identity, liveness and anti-spoof verdict is simulated.")
+        logger.warning("Never run a real deployment like this. Set FACE_ENGINE=uniface.")
+        logger.warning("=" * 72)
+    logger.info(
+        "Startup complete - face engine '%s' active, POSE_SOURCE=%s%s, "
+        "challenge %d steps, %d-%d frames, pose stride %d.",
+        engine.name, pose_source,
+        f" ({settings.HEADPOSE_MODEL})" if pose_source == "headpose" else "",
+        settings.CHALLENGE_STEP_COUNT, settings.CHALLENGE_MIN_FRAMES,
+        settings.CHALLENGE_MAX_FRAMES, settings.POSE_FRAME_STRIDE,
+    )
     yield
 
 

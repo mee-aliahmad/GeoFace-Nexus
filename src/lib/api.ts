@@ -42,6 +42,11 @@ export interface ApiResult<T> {
   success: boolean;
   data?: T;
   error?: string;
+  /** HTTP status of a failed request, when one was received. */
+  status?: number;
+  /** FastAPI's raw `detail` on failure — an object for structured errors such
+   *  as /enroll's liveness failure ({ failureReason, expectedSteps, ... }). */
+  detail?: unknown;
 }
 
 interface RequestOptions {
@@ -91,7 +96,7 @@ export async function apiRequest<T>(path: string, options: RequestOptions = {}):
 
   if (!response.ok) {
     const detail = (payload as { detail?: unknown } | null)?.detail;
-    return { success: false, error: normaliseError(detail, response.status) };
+    return { success: false, error: normaliseError(detail, response.status), status: response.status, detail };
   }
 
   return { success: true, data: payload as T };
@@ -100,6 +105,10 @@ export async function apiRequest<T>(path: string, options: RequestOptions = {}):
 /** FastAPI returns a string for HTTPException and an array for validation errors. */
 function normaliseError(detail: unknown, status: number): string {
   if (typeof detail === 'string') return detail;
+  if (detail && typeof detail === 'object' && 'message' in detail) {
+    const message = (detail as { message?: unknown }).message;
+    if (typeof message === 'string') return message;
+  }
   if (Array.isArray(detail)) {
     const first = detail[0] as { msg?: string } | undefined;
     if (first?.msg) return first.msg;
